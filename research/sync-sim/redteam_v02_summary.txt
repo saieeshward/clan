@@ -1,0 +1,30 @@
+PASS outsider_hb_spoof_window           8/8 fails=[] [] msgs=16478 el=0
+PASS outsider_hb_spoof_persistent       8/8 fails=[] [] msgs=17429 el=0
+PASS forged_abandon                     8/8 fails=[] [] msgs=13409 el=0
+PASS cid_hijack                         8/8 fails=[] [] msgs=13415 el=0
+FAIL wiped_author_cid_collision         0/8 fails=[1, 2, 3, 4, 5, 6, 7, 8] ['CRASH KeyError'] msgs=2940 el=0
+PASS byz_seq_reorder                    8/8 fails=[] [] msgs=13346 el=0
+PASS byz_seq_replay                     8/8 fails=[] [] msgs=14309 el=0
+PASS frame_honest_sequencers            8/8 fails=[] [] msgs=13896 el=0
+PASS deaf_node_usurps_window            8/8 fails=[] [] msgs=14000 el=0
+PASS deaf_node_usurps_persistent        8/8 fails=[] [] msgs=13933 el=0
+PASS deaf_leader_persistent             8/8 fails=[] [] msgs=14327 el=0
+PASS leader_git_blackhole_window        8/8 fails=[] [] msgs=24159 el=1
+FAIL leader_git_blackhole_persistent    0/8 fails=[1, 2, 3, 4, 5, 6, 7, 8] ['L1 M1 changes never landed', 'L2 machines not converged on main head', 'L2 pending left', "L3 sequencers=['M2'] believed leaders={'M1', 'M2'}"] msgs=40990 el=1
+PASS byz_censor_term_inflation          8/8 fails=[] [] msgs=13092 el=2
+FAIL starvation_slow_author             7/8 fails=[7] ['F1 victim change starved by a busy author (fate at t=140'] msgs=42163 el=0
+PASS slow_author_rpc_timeout            8/8 fails=[] [] msgs=49943 el=0
+PASS starvation_normal_author           8/8 fails=[] [] msgs=36789 el=0
+PASS rename_hub_livelock                8/8 fails=[] [] msgs=59314 el=1
+PASS tamper_delete_forces_abandon       8/8 fails=[] [] msgs=13647 el=0
+PASS tamper_delete_breaks_build         8/8 fails=[] [] msgs=13647 el=0
+PASS poison_commit                      8/8 fails=[] [] msgs=14394 el=0
+PASS flapping_sequencer                 8/8 fails=[] [] msgs=15735 el=0
+PASS restart_steals_leadership          8/8 fails=[] [] msgs=11246 el=1
+PASS heavy_reordering                   8/8 fails=[] [] msgs=47621 el=2
+PASS long_partition_wipe_chain          8/8 fails=[] [] msgs=20291 el=0
+PASS mutual_distrust_storm              8/8 fails=[] [] msgs=14157 el=4
+PASS byz_ts_flood                       8/8 fails=[] [] msgs=104169 el=0
+FAIL same_new_name_binding              2/8 fails=[1, 4, 5, 6, 7, 8] ["X4 M3's dependent change landed calling M2's shared.h after M3's own shared.h was abandone"] msgs=13839 el=0
+PASS zombie_abandoned_resurrects        8/8 fails=[] [] msgs=14049 el=0
+PASS outsider_reject_head_storm         8/8 fails=[] [] msgs=23573 el=0
