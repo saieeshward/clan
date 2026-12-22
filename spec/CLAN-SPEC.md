@@ -1234,6 +1234,27 @@ unresolved: 1   # decremented as adjudications land (Section 25)
 
 Conflicts are **data, not failures**: `clan merge` exits 0 with conflicts present (non-zero only on structural errors), reports the contested-key count, and hints adjudication (Section 27). `clan read report` prints the report TOON-encoded.
 
+### 24.5 `clan merge3`: two writers, one file
+
+Fork/join keeps writers apart. Version control needs the other case: two writers changed the **same** file, and the version-control tool hands over the common ancestor, ours and theirs.
+
+```
+clan merge3 base.clan ours.clan theirs.clan [--output merged.clan] [--fail-on-conflict]
+clan git-setup      # git merges *.clan with `clan merge3 %O %A %B --fail-on-conflict`
+```
+
+Member by member:
+- **Unchanged on one side:** the other side's version is taken.
+- **YAML/JSON members** (`shared/data.yaml`, `agent/state.yaml`, namespace data, ...): three-way, key by key, recursively. A key one side changed and the other left alone takes the change; a key both sides set to the same value is not a conflict; `append` keys (Section 24.3) union their lists.
+- **Decision logs** (`agent/decision-chain.yaml`, `agents/<id>/decisions.yaml`): union, newest first. An entry is identified by its `id` when it has one, else by its full content. An entry either side removed stays removed.
+- **`merge-report.yaml`:** union of both sides' open conflicts; settled ones stay settled.
+- **Any other member both sides rewrote:** ours is kept and the member is contested.
+- **Manifest:** merged like data, except `id` (derived from both parents' digests), `updated_at` (the later of the two), `lineage` (`merge: true`, both parents, Section 24.2) and the file registry (fresh digests). A `signature` is dropped: it covers neither result.
+
+A value **both sides changed differently** keeps ours and is recorded in `merge-report.yaml`, the losing value attributed to the newest new decision on its side. It is settled exactly as in Section 25. `--fail-on-conflict` exits 1 when anything was contested, so version control treats the file as conflicted; two writers claiming the same key is thereby refused instead of silently merged.
+
+The merge reads raw YAML, not a version's typed model, so fields from newer CLAN versions survive. A clean merge is **deterministic and symmetric**: swapping ours and theirs yields identical bytes, so every machine that performs it produces the same file.
+
 ---
 
 ## 25. Conflict Adjudication

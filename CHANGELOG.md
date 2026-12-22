@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`clan merge3`** — three-way merge of two concurrent edits of the same
+  `.clan` file (spec §24.5). Data merges key by key, decision logs are unioned,
+  and a value both sides changed keeps ours and is recorded in
+  `merge-report.yaml`, settled as in §25. Fields from newer CLAN versions
+  survive, and a clean merge gives the same bytes whichever side is ours.
+- **`clan git-setup`** — makes git merge `*.clan` files with `clan merge3` in a
+  repository, so tools that sync a repo between machines (such as clansync) can
+  let several writers edit one `.clan` at once.
+
 ## [1.1.5] - 2026-06-13
 
 ### Added

@@ -20,6 +20,7 @@ pub mod hash;
 pub mod inject;
 pub mod manifest;
 pub mod merge;
+pub mod merge3;
 pub mod pack;
 pub mod patch;
 pub mod render;
@@ -40,6 +41,7 @@ pub use merge::{
     fork, fork_with_contexts, merge, ConflictValue, MergeConflict, MergeOptions, MergeOutcome,
     MergeReport, MERGE_REPORT_PATH,
 };
+pub use merge3::{merge3, Merge3Outcome};
 pub use pack::{
     pack, pack_html, pack_html_targeted, patch_asset, patch_context, patch_data,
     patch_data_namespaced, patch_decision, patch_requirements, patch_state, AgentOutput,

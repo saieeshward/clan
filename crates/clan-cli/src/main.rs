@@ -22,9 +22,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clan_sdk::{
-    assemble, create, export_static, fork_with_contexts, merge, pack, pack_html, patch_context,
-    patch_data_namespaced, patch_decision, patch_requirements, patch_state, render, validate,
-    AgentOutput, ClanFile, CreateOptions, DecisionEntry, InjectOptions, MergeOptions,
+    assemble, create, export_static, fork_with_contexts, merge, merge3, pack, pack_html,
+    patch_context, patch_data_namespaced, patch_decision, patch_requirements, patch_state, render,
+    validate, AgentOutput, ClanFile, CreateOptions, DecisionEntry, InjectOptions, MergeOptions,
     MergePolicies, PackOptions, MERGE_REPORT_PATH,
 };
 use clap::{Parser, Subcommand};
@@ -113,6 +113,28 @@ enum Commands {
         #[arg(long)]
         delta: Option<String>,
     },
+    /// Three-way merge two concurrent edits of one file (spec §24.5). Every
+    /// member merges key by key; decision logs are unioned; a value both sides
+    /// changed keeps OURS and is recorded in merge-report.yaml. Usable as a git
+    /// merge driver: see `clan git-setup`.
+    Merge3 {
+        /// The common ancestor. An empty file means both sides created it.
+        base: PathBuf,
+        /// Our version. Overwritten with the result unless --output is given.
+        ours: PathBuf,
+        /// Their version.
+        theirs: PathBuf,
+        /// Write the result here instead of over OURS.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Exit 1 when any value was contested, so git (and tools built on it)
+        /// treat the file as conflicted. The result is still written.
+        #[arg(long)]
+        fail_on_conflict: bool,
+    },
+    /// Make git merge .clan files with `clan merge3` in this repository: adds
+    /// `*.clan merge=clan` to .gitattributes and the driver to .git/config.
+    GitSetup,
     /// Materialise the human view from the structured members (spec §23).
     Render {
         /// The .clan file to render in-place.
@@ -480,6 +502,14 @@ fn main() -> Result<()> {
             prune_namespaces,
             delta,
         } => cmd_merge(branches, output, policies, prune_namespaces, delta, &hints),
+        Commands::Merge3 {
+            base,
+            ours,
+            theirs,
+            output,
+            fail_on_conflict,
+        } => cmd_merge3(base, ours, theirs, output, fail_on_conflict, &hints),
+        Commands::GitSetup => cmd_git_setup(&hints),
         Commands::Render { file } => cmd_render(file, &hints),
         Commands::Validate { file, strict } => cmd_validate(file, strict, &hints),
         Commands::Read { section } => cmd_read(section),
@@ -904,6 +934,109 @@ fn cmd_merge(
             "clean merge — clan read agent {} to continue",
             output.display()
         )]);
+    }
+    Ok(())
+}
+
+fn cmd_merge3(
+    base: PathBuf,
+    ours: PathBuf,
+    theirs: PathBuf,
+    output: Option<PathBuf>,
+    fail_on_conflict: bool,
+    hints: &Hints,
+) -> Result<()> {
+    let base_raw =
+        std::fs::read(&base).with_context(|| format!("could not read {}", base.display()))?;
+    let base_file = if base_raw.is_empty() {
+        None
+    } else {
+        Some(
+            ClanFile::from_bytes(base_raw)
+                .with_context(|| format!("could not open {}", base.display()))?,
+        )
+    };
+    let (ours_file, theirs_file) = (open(&ours)?, open(&theirs)?);
+    let outcome =
+        merge3(base_file.as_ref(), &ours_file, &theirs_file).context("three-way merge failed")?;
+    let output = output.unwrap_or(ours);
+    std::fs::write(&output, &outcome.bytes)
+        .with_context(|| format!("could not write {}", output.display()))?;
+    let n = outcome.conflicts.len();
+    eprintln!(
+        "three-way merged into {} ({n} contested value(s))",
+        output.display()
+    );
+    if n == 0 {
+        return Ok(());
+    }
+    for c in &outcome.conflicts {
+        eprintln!(
+            "  contested {}: kept {} from {}, theirs {} from {}",
+            c.key,
+            c.winner.value,
+            c.winner.agent,
+            c.losers
+                .first()
+                .map(|l| l.value.to_string())
+                .unwrap_or_default(),
+            c.losers.first().map(|l| l.agent.as_str()).unwrap_or("?"),
+        );
+    }
+    hints.emit(&[
+        format!("both sides are kept in merge-report.yaml — `clan read report {}`", output.display()),
+        "settle each: clan patch-data <file> --set key=<value> --agent <you> --action \"adjudicated <key>\"".to_string(),
+    ]);
+    if fail_on_conflict {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn cmd_git_setup(hints: &Hints) -> Result<()> {
+    let git = |args: &[&str]| -> Result<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .output()
+            .context("could not run git")?;
+        anyhow::ensure!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let top = PathBuf::from(
+        git(&["rev-parse", "--show-toplevel"]).context("run this inside a git repository")?,
+    );
+    let exe = std::env::current_exe().context("could not find this clan binary")?;
+    let exe = exe.to_string_lossy().replace('\\', "/");
+    git(&["config", "merge.clan.name", "CLAN three-way merge"])?;
+    git(&[
+        "config",
+        "merge.clan.driver",
+        &format!("'{exe}' merge3 %O %A %B --fail-on-conflict"),
+    ])?;
+
+    let attrs = top.join(".gitattributes");
+    let current = std::fs::read_to_string(&attrs).unwrap_or_default();
+    let line = "*.clan merge=clan";
+    if current.lines().any(|l| l.trim() == line) {
+        eprintln!(
+            "git now merges .clan files with {exe} merge3 (.gitattributes already had the rule)"
+        );
+    } else {
+        let mut next = current;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(line);
+        next.push('\n');
+        std::fs::write(&attrs, next)
+            .with_context(|| format!("could not write {}", attrs.display()))?;
+        eprintln!("git now merges .clan files with {exe} merge3; added `{line}` to .gitattributes");
+        hints.emit(&["commit .gitattributes so every clone uses the rule; each clone still runs `clan git-setup` once"]);
     }
     Ok(())
 }
