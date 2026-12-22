@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`clan git-setup`** — makes git merge `*.clan` files with `clan merge3` in a
   repository, so tools that sync a repo between machines (such as clansync) can
   let several writers edit one `.clan` at once.
+- **`clan inbox <agent-id> [PATH...]`** — shows an agent everything new that
+  concerns it across a tree of `.clan` files (spec §24.6): `msg_*` messages
+  addressed `to:<agent-id>` or `to:all` by someone else, wherever they were
+  written, and decisions other agents recorded in threads it owns or has a
+  branch in. What is shown is recorded as seen in a state file outside the
+  repository; `--peek` and `--all` skip or ignore that.
 
 ## [1.1.5] - 2026-06-13
 

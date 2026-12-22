@@ -22,10 +22,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clan_sdk::{
-    assemble, create, export_static, fork_with_contexts, merge, merge3, pack, pack_html,
+    assemble, create, export_static, fork_with_contexts, inbox, merge, merge3, pack, pack_html,
     patch_context, patch_data_namespaced, patch_decision, patch_requirements, patch_state, render,
-    validate, AgentOutput, ClanFile, CreateOptions, DecisionEntry, InjectOptions, MergeOptions,
-    MergePolicies, PackOptions, MERGE_REPORT_PATH,
+    validate, AgentOutput, ClanFile, CreateOptions, DecisionEntry, InboxOptions, InjectOptions,
+    MergeOptions, MergePolicies, PackOptions, MERGE_REPORT_PATH,
 };
 use clap::{Parser, Subcommand};
 
@@ -135,6 +135,26 @@ enum Commands {
     /// Make git merge .clan files with `clan merge3` in this repository: adds
     /// `*.clan merge=clan` to .gitattributes and the driver to .git/config.
     GitSetup,
+    /// Show what is new for one agent across a tree of .clan files (spec
+    /// §24.6): `msg_*` keys addressed `to:<agent>` or `to:all` by someone
+    /// else, and decisions others recorded in threads the agent owns or has a
+    /// branch in. What is shown is recorded as seen, outside the repository.
+    Inbox {
+        /// Your agent id.
+        agent: String,
+        /// Files or folders to scan, recursively (default: the current folder).
+        paths: Vec<PathBuf>,
+        /// Show seen items too.
+        #[arg(long)]
+        all: bool,
+        /// Show without recording anything as seen.
+        #[arg(long)]
+        peek: bool,
+        /// Keep seen items in this file instead of
+        /// $XDG_STATE_HOME/clan/inbox/ (default ~/.local/state/clan/inbox/).
+        #[arg(long)]
+        state: Option<PathBuf>,
+    },
     /// Materialise the human view from the structured members (spec §23).
     Render {
         /// The .clan file to render in-place.
@@ -510,6 +530,22 @@ fn main() -> Result<()> {
             fail_on_conflict,
         } => cmd_merge3(base, ours, theirs, output, fail_on_conflict, &hints),
         Commands::GitSetup => cmd_git_setup(&hints),
+        Commands::Inbox {
+            agent,
+            paths,
+            all,
+            peek,
+            state,
+        } => cmd_inbox(
+            InboxOptions {
+                agent,
+                paths,
+                state,
+                all,
+                peek,
+            },
+            &hints,
+        ),
         Commands::Render { file } => cmd_render(file, &hints),
         Commands::Validate { file, strict } => cmd_validate(file, strict, &hints),
         Commands::Read { section } => cmd_read(section),
@@ -1038,6 +1074,41 @@ fn cmd_git_setup(hints: &Hints) -> Result<()> {
         eprintln!("git now merges .clan files with {exe} merge3; added `{line}` to .gitattributes");
         hints.emit(&["commit .gitattributes so every clone uses the rule; each clone still runs `clan git-setup` once"]);
     }
+    Ok(())
+}
+
+fn cmd_inbox(opts: InboxOptions, hints: &Hints) -> Result<()> {
+    anyhow::ensure!(
+        !opts.agent.trim().is_empty(),
+        "give your agent id: clan inbox <agent-id> [PATH...]"
+    );
+    let report = inbox(&opts);
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    for line in report.lines() {
+        println!("{line}");
+    }
+    println!("{}", report.summary());
+    let me = &report.agent;
+    let mut next = Vec::new();
+    if let Some(item) = report
+        .items
+        .iter()
+        .find(|i| i.kind == clan_sdk::ItemKind::Message)
+    {
+        next.push(format!(
+            "reply from a file only you write (your branch of {}, or your plan file): \
+             clan patch-data <file> --namespace --agent {me} --action reply --set \"msg_{me}_<NNN>=<HH:MM>Z to:{} | <text>\"",
+            item.thread, item.from
+        ));
+    }
+    if report.recorded && !report.items.is_empty() {
+        next.push(format!(
+            "these are now marked seen; `clan inbox {me} --all` shows them again"
+        ));
+    }
+    hints.emit(&next);
     Ok(())
 }
 

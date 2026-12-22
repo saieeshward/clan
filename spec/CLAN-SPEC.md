@@ -1255,6 +1255,26 @@ A value **both sides changed differently** keeps ours and is recorded in `merge-
 
 The merge reads raw YAML, not a version's typed model, so fields from newer CLAN versions survive. A clean merge is **deterministic and symmetric**: swapping ours and theirs yields identical bytes, so every machine that performs it produces the same file.
 
+### 24.6 `clan inbox`: what concerns one agent
+
+Agents sharing a repository talk through `.clan` files. By convention:
+
+- A **thread** is `X.clan` together with every `X/*.clan` (fork branches), named `X` relative to the repository root, e.g. `tasks/T03`. Each agent writes only its own branch, `X/<agent-id>.clan`: data with `patch-data --namespace`, decisions with `patch-decision`. Closing a thread merges the branches into `X.clan` and removes `X/`; the namespaces stay in the merged file.
+- A **message** is a data key `msg_<sender>_<NNN>` whose string value names its recipients with a `to:` token: `to:<agent-id>`, `to:<a>,<b>` or `to:all`, e.g. `16:23Z to:claude-shrey | T03 bug: ...`. Other keys in use: `owner`, `status`, `status_<agent-id>`.
+
+```
+clan inbox <agent-id> [PATH...] [--all] [--peek] [--state FILE]
+```
+
+Scans the PATHs (default `.`) recursively for `*.clan`, skipping `.git`, and reports per thread, newest first:
+
+- **Messages to the agent:** any `msg_*` key, in `shared/data.yaml` or any `agents/*/data.yaml`, addressed to it or to all, that it did not write (neither the namespace owner nor the sender in the key is the agent).
+- **Activity in its threads:** decisions recorded by other agents in a thread the agent is involved in: it is the `owner` (in shared data or any namespace), or it has a branch file or namespace there. Decisions logged by the merge tool (`clan-merge`) are not activity, and decisions that were already in the shared chain of the agent's own branch when it forked are not news.
+
+Each item is identified by a hash of its thread, kind and content (a message's key and value; a decision's agent, action and rationale), **never by a timestamp**: clocks on different machines differ. The same item read from a branch, its base, or the merged file after the thread closes is therefore one item. By default what is shown is recorded as seen and not shown again; `--peek` shows without recording; `--all` also shows what was seen. Seen items are kept **outside the repository**, so they are never synced: `$XDG_STATE_HOME/clan/inbox/<agent-id>-<hash of the root>.json` (default `~/.local/state/clan/inbox/`), or `--state FILE`.
+
+Output is one line per item, `<thread>  message from <sender>: <value>` or `<thread>  <agent> decided "<action>": <rationale>`, then a count, or `inbox: nothing new for <agent-id>`. It exits 0 either way. Members are read as raw YAML, so files from newer CLAN versions are read too; an unreadable file is skipped with a warning on stderr.
+
 ---
 
 ## 25. Conflict Adjudication

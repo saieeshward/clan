@@ -1943,3 +1943,88 @@ fn five_agent_last_write_stress() {
         .status
         .success());
 }
+
+// --- clan inbox (spec §24.6) ---
+
+#[test]
+fn inbox_reports_messages_and_activity_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path().join("seen.json");
+    let tasks = dir.path().join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let task = tasks.join("T03.clan");
+    let out = clan(&[
+        "create",
+        "--title",
+        "T03",
+        "--brief",
+        "b",
+        "--no-render",
+        "--output",
+        task.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let branches = tasks.join("T03");
+    let out = clan(&[
+        "fork",
+        task.to_str().unwrap(),
+        "--agents",
+        "sai,shrey",
+        "--output-dir",
+        branches.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "fork failed: {}", stderr(&out));
+    let sai = branches.join("sai.clan");
+    let sai = sai.to_str().unwrap();
+    let out = clan(&[
+        "patch-data",
+        sai,
+        "--namespace",
+        "--set",
+        "msg_sai_001=16:23Z to:shrey | T03 bug",
+        "--agent",
+        "sai",
+        "--action",
+        "reported bug",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = clan(&[
+        "patch-decision",
+        sai,
+        "--agent",
+        "sai",
+        "--action",
+        "bug in T03",
+        "--rationale",
+        "Expected: CalcError",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let inbox = |extra: &[&str]| {
+        let mut args = vec![
+            "inbox",
+            "shrey",
+            dir.path().to_str().unwrap(),
+            "--state",
+            state.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out = clan(&args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        stdout(&out)
+    };
+    let peek = inbox(&["--peek"]);
+    assert!(
+        peek.contains("tasks/T03  message from sai: 16:23Z to:shrey | T03 bug"),
+        "{peek}"
+    );
+    assert!(
+        peek.contains("sai decided \"bug in T03\": Expected: CalcError"),
+        "{peek}"
+    );
+    assert!(!state.exists(), "--peek records nothing");
+    assert_eq!(inbox(&[]), peek);
+    assert_eq!(inbox(&[]), "inbox: nothing new for shrey\n");
+    assert!(inbox(&["--all", "--peek"]).contains("message from sai"));
+}

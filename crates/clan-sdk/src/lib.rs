@@ -17,6 +17,7 @@ pub mod create;
 pub mod decision;
 pub mod error;
 pub mod hash;
+pub mod inbox;
 pub mod inject;
 pub mod manifest;
 pub mod merge;
@@ -32,6 +33,7 @@ pub use container::{ClanBuilder, ClanFile, MANIFEST_PATH};
 pub use create::{create, export_static, CreateOptions};
 pub use decision::{Decision, DecisionChain, TraceRef};
 pub use error::{Error, Result};
+pub use inbox::{inbox, InboxItem, InboxOptions, InboxReport, ItemKind};
 pub use inject::{assemble, AgentContext, InjectOptions};
 pub use manifest::{
     ExternalRef, FileEntry, ForkInfo, Lineage, Manifest, MergePolicies, ParentRef, ViewState,
