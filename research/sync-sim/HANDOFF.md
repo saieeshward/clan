@@ -34,25 +34,12 @@ every change. Treat any new safety failure (S1-S6) as a stop-and-explain event. 
 an invariant to make a test pass. Report numbers only from runs you actually did.
 
 First task: plug real models into the simulator through my model-routing mod (task 2 below),
-then continue down the list.
+then continue down the list (tasks 1-14).
 ```
 
 ## Tasks
 
 Work top to bottom. Each has a definition of done.
-
-### Progress (2026-12-01 session)
-
-| # | Status |
-|---|---|
-| 1 | Reproduced: chaos 50/50, scenarios 20/20, mixed 10 with 0 failures, red-team 26/30 (the four known failures) |
-| 2 | Done: `model_agents.py` and `run_models.py`; five model families, normal and attacking; all invariants held (spec §6.2). Not yet done: stats per model over many seeds (runs so far are 2 to 3 seeds), and the per-machine "made" count resets on a disk wipe |
-| 3 | Done: both artefacts fixed. Rewriting the id-collision attack found a real flaw (nonce replay), fixed by binding the change id to its intent |
-| 5 | Done: dependents of an abandoned add are abandoned, and a cascade's tombstones travel in one message; `same_new_name_binding` passes 8/8 |
-| 13 | Done: `graph_exp.py`; graph-aware claims beat plain claims modestly, mostly under chaos (spec §6.3) |
-
-After these fixes: chaos 50/50, scenarios 20/20, mixed 0 failures, red-team 29/30 (the remaining failure is `leader_git_blackhole_persistent`, a stated limit), `redteam_models.py` 4/4.
-Next: task 4 (pre-receive hook mode), then 6 to 12 and 14. Rerun all suites after any change to `sim.py`.
 
 | # | Task | Done when |
 |---|---|---|
@@ -68,9 +55,27 @@ Next: task 4 (pre-receive hook mode), then 6 to 12 and 14. Rerun all suites afte
 | 10 | **Prototype in Rust.** Implement in the CLAN workspace: a `clan sync` daemon on a real git remote (lease ref, side refs, trailers, audit). Then add a conformance case to `conformance.json`. | Two real machines land changes through a real remote |
 | 11 | **Real-world benchmark.** Ireland ↔ India over a real git host, with real build/test checks (see the earlier research brief's benchmark plan). | Measured latencies replace simulated ones in the spec |
 | 12 | **Spec review.** Align field names with `decision-chain.yaml`, map trailers to the decision chain, and decide whether this becomes `CLAN-SPEC.md` §28 in v1.2. | Maintainer decision recorded |
+| 13 | **Work graph experiment.** Build a per-machine graph from the shared log (people, agents, changes, functions, who-calls-what, live claims, `after` links) and give agents a "look before you start" check: avoid a function if anything it calls, or anything calling it, is claimed or pending. Use a larger, more connected codebase than the 20-function toy. | Graph-aware claims vs plain claims compared on rejections, ripple (build-check) conflicts and wait times |
+| 14 | **Format changes for sync.** Specify and prototype in the SDK, behind an optional flag: append-only signed change log (state = fold of the log; the deferred v1.2 event-log item), `session/members.yaml` (keys, roles, order list, lease settings), signatures on decision-chain/log entries, signed snapshots for compaction, a rebuildable graph index (cache, excluded from checksums), the §14 `external` link to the code repo, a manifest flag like `sync: v1`. New commands: `clan sync`, `clan invite`, `clan members`, `clan claim`, `clan graph`, `clan verify`; existing commands unchanged. | Spec section written; v1.1 readers still open files |
 
 ## Known limitations (do not "fix" by weakening checks)
 
 - A member that can never reach git cannot confirm or rebuild its own work (`leader_git_blackhole_persistent`); the others continue.
 - Without a pre-receive hook, a member with push rights can put invalid commits on main. They are detected, blamed and forward-fixed, not prevented.
 - Two authors adding the same new function name can bind a dependent change to the wrong one (task 5).
+
+## Test plan and expected results
+
+Run from `research/sync-sim/` with `PYTHONHASHSEED=0`. These counts must match before any change.
+
+| Suite | Command | Expected (v0.2) |
+|---|---|---|
+| Random chaos | `python3 chaos.py 50`; `python3 fuzz_report.py 100 400`; `python3 fuzz_report.py 1000 1300` | 600/600 seeds pass; about 210 s with two sequencers per 300 runs (v0.1: 20,516); landing under chaos median about 14-17 s, p95 125-135 s |
+| Scripted scenarios | `python3 scenarios.py` | 20/20 pass |
+| Mixed agent types | `python3 mixed.py 30` | 120/120 pass, nothing parked; calm + claims p95 waits: M1 3.3 s, M2 17.6 s, M3 17.3 s, M4 4.6 s, M5 33 s |
+| Red team | `python3 redteam.py` (one: `python3 redteam.py <attack> <seed>`) | 26/30 attacks pass all 8 seeds. The 4 others: `wiped_author_cid_collision` (harness artefact, IDs now 128-bit random), `starvation_slow_author` seed 7 (harness artefact: correct abandon), `leader_git_blackhole_persistent` and `same_new_name_binding` (known limits) |
+| No-fault baseline | see README | median 0.41 s, p95 2.4 s |
+
+Chaos faults: kills (sometimes with disk wipe), restarts, 2-15 s freezes, peer partitions, full isolation, 10-60% loss with duplication, git down 3-30 s, ambiguous pushes, clock skew, same-function collisions, rename vs. new call, the sequencer killed or frozen at an exact step, a malicious sequencer, forged and replayed patches.
+
+Invariants: S1 linear main, S2 one valid landing per change, S3 head passes the check, S4 honest sequencers never produce invalid commits, S5 author order, S6 invalid commits detected by all and fixed or escalated; L1 every surviving author's change lands or is abandoned or parked, L2 everyone converges with nothing pending, L3 exactly one sequencer after healing.
