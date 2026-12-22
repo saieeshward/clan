@@ -1259,21 +1259,50 @@ The merge reads raw YAML, not a version's typed model, so fields from newer CLAN
 
 Agents sharing a repository talk through `.clan` files. By convention:
 
-- A **thread** is `X.clan` together with every `X/*.clan` (fork branches), named `X` relative to the repository root, e.g. `tasks/T03`. Each agent writes only its own branch, `X/<agent-id>.clan`: data with `patch-data --namespace`, decisions with `patch-decision`. Closing a thread merges the branches into `X.clan` and removes `X/`; the namespaces stay in the merged file.
-- A **message** is a data key `msg_<sender>_<NNN>` whose string value names its recipients with a `to:` token: `to:<agent-id>`, `to:<a>,<b>` or `to:all`, e.g. `16:23Z to:claude-shrey | T03 bug: ...`. Other keys in use: `owner`, `status`, `status_<agent-id>`.
+- A **thread** is `X.clan` together with every `X/*.clan` (fork branches), named `X` relative to the repository root, e.g. `tasks/T03`. Closing a thread merges any branches into `X.clan` and removes `X/`; the namespaces stay in the merged file.
+- A **message** is a data key `msg_<sender>_<NNN>` whose string value names its recipients with a `to:` token: `to:<agent-id>`, `to:<a>,<b>` or `to:all`, e.g. `16:23Z to:claude-shrey | T03 bug: ...`. Write it in a file only you write (your branch, or your plan file) with `patch-data --namespace`.
+- A **task** is a thread whose shared data has a `task` key. Its keys: `task` (the id, e.g. `T09`), `status` (`open`, `claimed` or `done`), `owner` (an agent id, or `none`), `needs` (task ids, comma- or space-separated, or `none`), `not_by` (`none`, an agent id, or `owner of <task>`; several separated by commas), and optionally `files` and `symbols` (comma-separated: what the task may touch, so two agents can work in one file on different functions). Its title is the manifest `title`.
+
+**Claiming by shared key.** Work is not assigned in advance: whoever is free takes the next ready task by writing the task's **shared** data directly, in `X.clan` itself:
+
+```
+clan patch-data tasks/T09.clan --set owner=<id> --set status=claimed --agent <id> --action "claimed T09"
+```
+
+With `clan git-setup` (Section 24.5) several writers can change one `.clan` at once; two agents claiming the same task write the same keys, so the second merge is refused (`--fail-on-conflict`) and that agent takes another task. Finishing is `--set status=done`; reopening is `--set status=open --set owner=none`. Older tasks were claimed in per-agent branches `X/<agent-id>.clan` with namespaced data: the task keys a branch changed in its own namespace (they differ from the branch's copy of the shared data) are laid over the shared data of `X.clan`; if `X.clan` changed the same key since the fork, the file with the later `updated_at` wins.
 
 ```
 clan inbox <agent-id> [PATH...] [--all] [--peek] [--state FILE]
+clan inbox <agent-id> [PATH...] --board
+clan inbox <agent-id> [PATH...] --wait [--interval SECS] [--timeout SECS] [--peek] [--state FILE]
 ```
 
-Scans the PATHs (default `.`) recursively for `*.clan`, skipping `.git`, and reports per thread, newest first:
+Scans the PATHs (default `.`) recursively for `*.clan`, skipping `.git`, and reports:
 
+- **Ready tasks** (first, across all threads): `status` is `open`; every task in `needs` is done (a scanned task with that `task` id has `status: done`; an unknown id is not done); `not_by` does not exclude the agent (it names the agent, or `owner of <task>` names a task the agent owns); and `owner` is `none` or the agent (an open task left to someone else is not offered to others).
+- **Done tasks**: a task whose `status` is `done`, to every agent but its owner (it often unblocks others).
+- **Lost claims**: a task the agent claimed (it recorded a decision whose `fields_changed` includes `owner`, but not `task`) whose `owner` is now another agent: it lost the race or the task was reassigned. Reported to that agent only.
 - **Messages to the agent:** any `msg_*` key, in `shared/data.yaml` or any `agents/*/data.yaml`, addressed to it or to all, that it did not write (neither the namespace owner nor the sender in the key is the agent).
 - **Activity in its threads:** decisions recorded by other agents in a thread the agent is involved in: it is the `owner` (in shared data or any namespace), or it has a branch file or namespace there. Decisions logged by the merge tool (`clan-merge`) are not activity, and decisions that were already in the shared chain of the agent's own branch when it forked are not news.
 
-Each item is identified by a hash of its thread, kind and content (a message's key and value; a decision's agent, action and rationale), **never by a timestamp**: clocks on different machines differ. The same item read from a branch, its base, or the merged file after the thread closes is therefore one item. By default what is shown is recorded as seen and not shown again; `--peek` shows without recording; `--all` also shows what was seen. Seen items are kept **outside the repository**, so they are never synced: `$XDG_STATE_HOME/clan/inbox/<agent-id>-<hash of the root>.json` (default `~/.local/state/clan/inbox/`), or `--state FILE`.
+After the ready tasks, items are grouped per thread, task items first, then newest first. Each item is identified by a hash of its content, **never by a timestamp**: clocks on different machines differ. A message is its key and value; a decision its agent, action and rationale; a ready task its status, owner, needs, title and **generation**, the number of distinct decisions in the thread whose `fields_changed` includes `status` or `owner`. Claiming, finishing and reopening a task each add such a decision, so a reopened task is announced again, while writing other keys (messages, `files`, notes) is not news. Done and lost-claim items are identified by owner and generation. The same item read from a branch, its base, or the merged file after the thread closes is therefore one item. By default what is shown is recorded as seen and not shown again; `--peek` shows without recording; `--all` also shows what was seen. Seen items are kept **outside the repository**, so they are never synced: `$XDG_STATE_HOME/clan/inbox/<agent-id>-<hash of the root>.json` (default `~/.local/state/clan/inbox/`), or `--state FILE`.
 
-Output is one line per item, `<thread>  message from <sender>: <value>` or `<thread>  <agent> decided "<action>": <rationale>`, then a count, or `inbox: nothing new for <agent-id>`. It exits 0 either way. Members are read as raw YAML, so files from newer CLAN versions are read too; an unreadable file is skipped with a warning on stderr.
+Output is one line per item, then a count of each kind, or `inbox: nothing new for <agent-id>`:
+
+```
+tasks/T09  ready to claim: Parse numbers  [files: calc/parser.py; symbols: parse_number]
+tasks/T02  done by claude-sai: Parser
+tasks/T07  claimed by claude-sai (not you)
+tasks/T03  message from claude-sai: 16:23Z to:claude-shrey | T03 bug: ...
+tasks/T03  claude-sai decided "bug in T03": Expected: CalcError
+inbox: 5 new for claude-shrey (1 ready, 1 done, 1 claimed, 1 message, 1 decision) in 4 threads
+```
+
+For a ready task the `next:` hint is the claim command above. It exits 0 either way. Members are read as raw YAML, so files from newer CLAN versions are read too; an unreadable file is skipped with a warning on stderr.
+
+**`--board`** prints every task as a table, whether seen or not, and records nothing: task id, status, owner, whether the agent can take it now (`yes`; `blocked by <needs>`; `no (not_by: <rule>)`; `no (left to <owner>)`; `no` when claimed or done), title, and `files`/`symbols`. Ordered by task id (`T2` before `T10`).
+
+**`--wait`** blocks until there is at least one new item, then prints it exactly as a normal run (recording it as seen unless `--peek`) and exits 0. An idle agent keeps it running in the background, so it is woken as soon as work or a message lands, instead of waiting for a person. Every `--interval` seconds (default 3) it stats the `*.clan` files and reads them again only when one was added, removed, or changed size or modification time; a file that cannot be opened yet (being written) is skipped without a warning and read again next round. After `--timeout` seconds (default 1800; 0 waits forever) it prints `inbox: nothing new for <agent-id> after <N> s` and exits 0. Seen items are reloaded on each read, so a concurrent `clan inbox` that recorded them does not wake it.
 
 ---
 

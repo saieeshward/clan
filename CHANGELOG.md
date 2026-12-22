@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written, and decisions other agents recorded in threads it owns or has a
   branch in. What is shown is recorded as seen in a state file outside the
   repository; `--peek` and `--all` skip or ignore that.
+  It also reads the **task board**: threads whose shared data has a `task` key
+  (`status`, `owner`, `needs`, `not_by`, `files`, `symbols`). It announces each
+  task that is open, has its needs done and may be taken by the agent
+  (`ready to claim`), tasks others finished (`done by`), and a claim the agent
+  lost (`claimed by <other> (not you)`); a reopened task is announced again.
+  Tasks are claimed by writing `owner`/`status` into the task's shared data,
+  so two simultaneous claims collide and the second is refused; task keys in
+  older per-agent branches are laid over the shared data.
+  `--board` prints every task as a table with whether the agent can take it.
+  `--wait [--interval SECS] [--timeout SECS]` blocks until something new
+  arrives, prints it and exits, so an idle agent running it in the background
+  is woken by new work; it rereads only files whose size or mtime changed.
 
 ## [1.1.5] - 2026-06-13
 

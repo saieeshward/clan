@@ -14,7 +14,14 @@
 //! - **messages** addressed to it (or to all) that someone else wrote, in
 //!   `shared/data.yaml` or any namespace `agents/<id>/data.yaml`;
 //! - **activity**: decisions other agents recorded in a thread it is
-//!   involved in (it owns the thread, or has a branch or namespace there).
+//!   involved in (it owns the thread, or has a branch or namespace there);
+//! - the **board**: a thread whose shared data has a `task` key is a task
+//!   (`status` open/claimed/done, `owner`, `needs`, `not_by`, optional `files`
+//!   and `symbols`). An open task whose needs are done and that the agent may
+//!   take is *ready*; a task that became done is announced to everyone else;
+//!   a task the agent had claimed that now has another owner is reported to
+//!   it. [`board`] shows every task at once, and [`wait`] blocks until
+//!   something new arrives.
 //!
 //! A **thread** is `X.clan` together with every `X/*.clan` (fork branches),
 //! named `X` relative to the scan root, which is the enclosing git
@@ -51,10 +58,23 @@ const TOOL_AGENTS: &[&str] = &["clan-merge"];
 /// What an inbox item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ItemKind {
+    /// An open task the agent can claim now.
+    Ready,
+    /// A task someone else finished.
+    Done,
+    /// A task the agent had claimed now belongs to someone else.
+    Claimed,
     /// A `msg_*` data key addressed to the agent.
     Message,
     /// A decision another agent recorded in one of the agent's threads.
     Decision,
+}
+
+impl ItemKind {
+    /// Ready, done and claimed: items about the task board.
+    pub fn is_board(self) -> bool {
+        matches!(self, Self::Ready | Self::Done | Self::Claimed)
+    }
 }
 
 /// One thing that concerns the agent.
@@ -65,12 +85,15 @@ pub struct InboxItem {
     /// The thread, e.g. `tasks/T03`.
     pub thread: String,
     pub kind: ItemKind,
-    /// Who wrote it.
+    /// Who wrote it; for a board item, the task's owner (empty if none).
     pub from: String,
-    /// The message key, or the decision's action.
+    /// The message key, the decision's action, or the task id.
     pub key: String,
-    /// The message value, or the decision's rationale, on one line.
+    /// The message value, the decision's rationale, or the task title, on
+    /// one line.
     pub text: String,
+    /// For a ready task, what it may touch: `files: ...; symbols: ...`.
+    pub detail: String,
     /// The file it was read from, relative to the scan root.
     pub file: String,
     /// Best-effort time, used only to order the output: a decision's
@@ -82,6 +105,11 @@ impl InboxItem {
     /// The item as one line (without the thread column).
     pub fn describe(&self) -> String {
         match self.kind {
+            ItemKind::Ready if self.detail.is_empty() => format!("ready to claim: {}", self.text),
+            ItemKind::Ready => format!("ready to claim: {}  [{}]", self.text, self.detail),
+            ItemKind::Done if self.from.is_empty() => format!("done: {}", self.text),
+            ItemKind::Done => format!("done by {}: {}", self.from, self.text),
+            ItemKind::Claimed => format!("claimed by {} (not you)", self.from),
             ItemKind::Message => format!("message from {}: {}", self.from, self.text),
             ItemKind::Decision if self.text.is_empty() => {
                 format!("{} decided \"{}\"", self.from, self.key)
@@ -103,8 +131,12 @@ pub struct Scan {
     /// Ids of decisions the agent already holds: they were in the shared
     /// decision chain of its own branch file when it forked.
     pub known: Vec<String>,
-    /// Files and members that could not be read.
+    /// Members that could not be read, and paths that could not be walked.
     pub warnings: Vec<String>,
+    /// Files that could not be opened (not a zip yet: maybe being written).
+    pub unreadable: Vec<String>,
+    /// Every task found (threads with a `task` key).
+    pub tasks: Vec<Task>,
     /// Number of `.clan` files read.
     pub files: usize,
 }
@@ -138,6 +170,8 @@ pub struct InboxReport {
     pub all: bool,
     /// The items shown were recorded as seen.
     pub recorded: bool,
+    /// Set by [`wait`] when it gave up: how long it waited.
+    pub timed_out: Option<std::time::Duration>,
 }
 
 impl InboxReport {
@@ -159,21 +193,35 @@ impl InboxReport {
     pub fn summary(&self) -> String {
         let new = if self.all { "" } else { " new" };
         if self.items.is_empty() {
-            return format!("inbox: nothing{new} for {}", self.agent);
+            return match self.timed_out {
+                Some(waited) => format!(
+                    "inbox: nothing{new} for {} after {} s",
+                    self.agent,
+                    waited.as_secs()
+                ),
+                None => format!("inbox: nothing{new} for {}", self.agent),
+            };
         }
-        let messages = self
-            .items
-            .iter()
-            .filter(|i| i.kind == ItemKind::Message)
-            .count();
-        let decisions = self.items.len() - messages;
+        let count = |kind| self.items.iter().filter(|i| i.kind == kind).count();
+        let mut kinds = Vec::new();
+        for (kind, label) in [
+            (ItemKind::Ready, "ready"),
+            (ItemKind::Done, "done"),
+            (ItemKind::Claimed, "claimed"),
+        ] {
+            let n = count(kind);
+            if n > 0 {
+                kinds.push(format!("{n} {label}"));
+            }
+        }
+        kinds.push(plural(count(ItemKind::Message), "message"));
+        kinds.push(plural(count(ItemKind::Decision), "decision"));
         let threads: BTreeSet<&str> = self.items.iter().map(|i| i.thread.as_str()).collect();
         format!(
-            "inbox: {}{new} for {} ({}, {}) in {}",
+            "inbox: {}{new} for {} ({}) in {}",
             self.items.len(),
             self.agent,
-            plural(messages, "message"),
-            plural(decisions, "decision"),
+            kinds.join(", "),
             plural(threads.len(), "thread"),
         )
     }
@@ -190,13 +238,27 @@ fn plural(n: usize, word: &str) -> String {
 /// Scan `opts.paths`, report what is new for `opts.agent`, and record it as
 /// seen unless `opts.peek`. Never fails: problems become warnings.
 pub fn inbox(opts: &InboxOptions) -> InboxReport {
-    let paths = if opts.paths.is_empty() {
+    run(opts, false).0
+}
+
+fn scan_paths(opts: &InboxOptions) -> Vec<PathBuf> {
+    if opts.paths.is_empty() {
         vec![PathBuf::from(".")]
     } else {
         opts.paths.clone()
-    };
-    let scan = scan(&opts.agent, &paths);
+    }
+}
+
+/// [`inbox`], also returning how many files could not be opened. With
+/// `quiet_unreadable`, those are not warned about (a file being written
+/// right now; [`wait`] reads it again next round).
+fn run(opts: &InboxOptions, quiet_unreadable: bool) -> (InboxReport, usize) {
+    let scan = scan(&opts.agent, &scan_paths(opts));
+    let unreadable = scan.unreadable.len();
     let mut warnings = scan.warnings;
+    if !quiet_unreadable {
+        warnings.extend(scan.unreadable);
+    }
     let state_path = opts
         .state
         .clone()
@@ -245,7 +307,7 @@ pub fn inbox(opts: &InboxOptions) -> InboxReport {
         }
     }
 
-    InboxReport {
+    let report = InboxReport {
         agent: opts.agent.clone(),
         root: scan.root,
         state_path,
@@ -253,19 +315,556 @@ pub fn inbox(opts: &InboxOptions) -> InboxReport {
         warnings,
         all: opts.all,
         recorded,
-    }
+        timed_out: None,
+    };
+    (report, unreadable)
 }
 
-/// By thread, then newest first; items without a time last.
+/// Ready tasks first (all threads); then by thread, board items first, then
+/// newest first; items without a time last.
 fn sort_items(items: &mut [InboxItem]) {
     items.sort_by(|a, b| {
-        a.thread
-            .cmp(&b.thread)
+        (a.kind != ItemKind::Ready)
+            .cmp(&(b.kind != ItemKind::Ready))
+            .then_with(|| a.thread.cmp(&b.thread))
+            .then_with(|| b.kind.is_board().cmp(&a.kind.is_board()))
             .then_with(|| b.when.cmp(&a.when))
             .then_with(|| a.kind.cmp(&b.kind))
             .then_with(|| b.key.cmp(&a.key))
             .then_with(|| a.id.cmp(&b.id))
     });
+}
+
+// ---------------------------------------------------------------------------
+// Waiting
+// ---------------------------------------------------------------------------
+
+/// Block until [`inbox`] has something new for `opts.agent`, then return it
+/// exactly as [`inbox`] would (recorded as seen unless `opts.peek`).
+///
+/// Every `interval` it stats the `*.clan` files under the paths and reads
+/// them again only when one was added, removed, or changed size or mtime.
+/// A file that cannot be opened (being written right now) is skipped without
+/// a warning and read again next round. After `timeout` (`None`: never) it
+/// returns an empty report with `timed_out` set. `opts.all` is ignored: seen
+/// items would wake it at once.
+pub fn wait(
+    opts: &InboxOptions,
+    interval: std::time::Duration,
+    timeout: Option<std::time::Duration>,
+) -> InboxReport {
+    use std::time::Instant;
+    let opts = InboxOptions {
+        all: false,
+        ..opts.clone()
+    };
+    let peek = InboxOptions {
+        peek: true,
+        ..opts.clone()
+    };
+    let paths = scan_paths(&opts);
+    let start = Instant::now();
+    let mut last = None;
+    let mut retry = false;
+    let mut warnings = Vec::new();
+    loop {
+        let print = fingerprint(&paths);
+        if retry || last.as_ref() != Some(&print) {
+            // Look without recording; record only once there is news, so a
+            // concurrent `clan inbox` that marked things seen is respected.
+            let (looked, unreadable) = run(&peek, true);
+            retry = unreadable > 0 && last.as_ref() != Some(&print);
+            last = Some(print);
+            warnings.clone_from(&looked.warnings);
+            if !looked.items.is_empty() {
+                if opts.peek {
+                    return looked;
+                }
+                let (report, _) = run(&opts, true);
+                if !report.items.is_empty() {
+                    return report;
+                }
+            }
+        }
+        let elapsed = start.elapsed();
+        if let Some(timeout) = timeout {
+            if elapsed >= timeout {
+                return InboxReport {
+                    agent: opts.agent.clone(),
+                    root: scan_root(&paths),
+                    state_path: opts
+                        .state
+                        .clone()
+                        .or_else(|| default_state_path(&opts.agent, &scan_root(&paths))),
+                    warnings,
+                    timed_out: Some(timeout),
+                    ..InboxReport::default()
+                };
+            }
+            std::thread::sleep(interval.min(timeout - elapsed));
+        } else {
+            std::thread::sleep(interval);
+        }
+    }
+}
+
+/// Size and mtime of every `*.clan` file under `paths`: what [`wait`]
+/// compares between rounds.
+type Fingerprint = BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>;
+
+fn fingerprint(paths: &[PathBuf]) -> Fingerprint {
+    let mut files = BTreeSet::new();
+    let mut ignored = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            walk(path, &mut files, &mut ignored);
+        } else {
+            files.insert(path.clone());
+        }
+    }
+    files
+        .into_iter()
+        .filter_map(|f| {
+            let meta = std::fs::metadata(&f).ok()?;
+            Some((f, (meta.len(), meta.modified().ok())))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// The task board
+// ---------------------------------------------------------------------------
+
+/// Shared-data keys that describe a task.
+const TASK_KEYS: &[&str] = &[
+    "task", "status", "owner", "needs", "not_by", "files", "symbols",
+];
+
+/// A task: a thread whose shared data has a `task` key. Older tasks were
+/// claimed in per-agent branches (`X/<agent>.clan`, namespaced data); their
+/// task keys are laid over the shared data of `X.clan`.
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub thread: String,
+    /// The task's own file, `X.clan`, relative to the scan root.
+    pub file: String,
+    /// The `task` key, e.g. `T09`.
+    pub id: String,
+    /// The manifest title.
+    pub title: String,
+    /// `open`, `claimed` or `done` (lower-cased).
+    pub status: String,
+    /// `None` when `none` or empty.
+    pub owner: Option<String>,
+    /// Task ids that must be done first.
+    pub needs: Vec<String>,
+    /// Who may not take it: agent ids, or `owner of <task>`.
+    pub not_by: Vec<String>,
+    pub files: Option<String>,
+    pub symbols: Option<String>,
+    /// How many distinct decisions wrote `status` or `owner`. It grows when
+    /// the task is claimed, finished or reopened, and only then.
+    pub generation: usize,
+    /// Agents that recorded a decision writing `owner` (a claim).
+    pub claimers: BTreeSet<String>,
+    /// Time of the newest decision that wrote `status` or `owner`.
+    pub when: Option<DateTime<Utc>>,
+}
+
+/// Whether an agent can take a task now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    /// Not open: claimed or done.
+    NotOpen,
+    /// Open but left to another agent (`owner` set).
+    Reserved(String),
+    /// `not_by` excludes the agent (the entry that does).
+    Barred(String),
+    /// These needs are not done yet.
+    Blocked(Vec<String>),
+}
+
+impl Readiness {
+    /// For the board's READY column.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Ready => "yes".into(),
+            Self::NotOpen => "no".into(),
+            Self::Reserved(owner) => format!("no (left to {owner})"),
+            Self::Barred(rule) => format!("no (not_by: {rule})"),
+            Self::Blocked(needs) => format!("blocked by {}", needs.join(", ")),
+        }
+    }
+}
+
+impl Task {
+    /// `files: ...; symbols: ...`, or empty.
+    pub fn scope(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(f) = &self.files {
+            parts.push(format!("files: {f}"));
+        }
+        if let Some(s) = &self.symbols {
+            parts.push(format!("symbols: {s}"));
+        }
+        parts.join("; ")
+    }
+
+    fn is(&self, status: &str) -> bool {
+        self.status == status
+    }
+
+    /// Whether `agent` can take this task, given every task scanned.
+    pub fn readiness(&self, agent: &str, tasks: &[Task]) -> Readiness {
+        if !self.is("open") {
+            return Readiness::NotOpen;
+        }
+        if let Some(owner) = self.owner.as_ref().filter(|o| *o != agent) {
+            return Readiness::Reserved(owner.clone());
+        }
+        for rule in &self.not_by {
+            let barred = match strip_prefix_ci(rule, "owner of ") {
+                Some(other) => tasks
+                    .iter()
+                    .any(|t| t.id == other.trim() && t.owner.as_deref() == Some(agent)),
+                None => rule == agent,
+            };
+            if barred {
+                return Readiness::Barred(rule.clone());
+            }
+        }
+        let open: Vec<String> = self
+            .needs
+            .iter()
+            .filter(|need| !tasks.iter().any(|t| &t.id == *need && t.is("done")))
+            .cloned()
+            .collect();
+        if open.is_empty() {
+            Readiness::Ready
+        } else {
+            Readiness::Blocked(open)
+        }
+    }
+
+    fn read(thread: &str, files: &[Loaded]) -> Option<Self> {
+        let base_rel = format!("{thread}.clan");
+        let base = files.iter().find(|f| f.rel == base_rel)?;
+        let data = task_data(base, files);
+        let text = |key: &str| {
+            data.get(key)
+                .map(scalar_text)
+                .map(|s| one_line(&s))
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+        };
+        let id = text("task")?;
+        let list = |key: &str, sep: &dyn Fn(char) -> bool| -> Vec<String> {
+            match data.get(key) {
+                Some(Value::Sequence(items)) => items.iter().map(scalar_text).collect(),
+                Some(v) => scalar_text(v).split(sep).map(str::to_string).collect(),
+                None => Vec::new(),
+            }
+            .into_iter()
+            .map(|s| one_line(&s))
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+            .collect()
+        };
+
+        // Decisions that wrote status or owner, each counted once however
+        // many files carry it.
+        let mut writes = BTreeSet::new();
+        let mut claimers = BTreeSet::new();
+        let mut when = None;
+        for f in files {
+            for (owner, list) in &f.decisions {
+                for d in list {
+                    let fields = fields_changed(d);
+                    let action = d.get("action").and_then(Value::as_str).unwrap_or("");
+                    let agent = d
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .or(owner.as_deref())
+                        .unwrap_or("?")
+                        .trim()
+                        .to_string();
+                    let claim = match &fields {
+                        Some(f) => f.iter().any(|k| k == "owner") && !f.iter().any(|k| k == "task"),
+                        None => strip_prefix_ci(action.trim(), "claim").is_some(),
+                    };
+                    if claim {
+                        claimers.insert(agent);
+                    }
+                    let wrote = fields
+                        .as_ref()
+                        .is_some_and(|f| f.iter().any(|k| k == "status" || k == "owner"));
+                    if !wrote {
+                        continue;
+                    }
+                    let identity = match d.get("id").and_then(Value::as_str) {
+                        Some(id) => id.to_string(),
+                        None => item_id(&[&serde_yaml::to_string(d).unwrap_or_default()]),
+                    };
+                    writes.insert(identity);
+                    let at = d
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|t| t.with_timezone(&Utc));
+                    when = when.max(at);
+                }
+            }
+        }
+
+        Some(Self {
+            thread: thread.to_string(),
+            file: base.rel.clone(),
+            title: base
+                .title
+                .as_deref()
+                .map(one_line)
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| id.clone()),
+            status: text("status").unwrap_or_default().to_lowercase(),
+            owner: text("owner"),
+            needs: list("needs", &|c: char| c == ',' || c.is_whitespace()),
+            not_by: list("not_by", &|c: char| c == ','),
+            files: text("files"),
+            symbols: text("symbols"),
+            generation: writes.len(),
+            claimers,
+            when: when.or(base.updated_at),
+            id,
+        })
+    }
+}
+
+/// The task keys of a thread: `X.clan`'s shared data, with what each legacy
+/// branch `X/<agent>.clan` wrote in its namespace laid over it. A branch key
+/// counts only if the branch changed it (it differs from the branch's copy
+/// of the shared data); if `X.clan` changed it too since the fork, the file
+/// modified later wins.
+fn task_data(base: &Loaded, files: &[Loaded]) -> Mapping {
+    let base_shared = shared_data(base);
+    let mut data = base_shared.cloned().unwrap_or_default();
+    let mut branches: Vec<&Loaded> = files.iter().filter(|f| f.rel != base.rel).collect();
+    branches.sort_by(|a, b| a.updated_at.cmp(&b.updated_at).then(a.rel.cmp(&b.rel)));
+    for branch in branches {
+        let forked = shared_data(branch);
+        let own = |ns: &Option<String>| match (&branch.fork_agent, ns) {
+            (_, None) => false,
+            (Some(agent), Some(ns)) => agent.trim() == ns,
+            (None, Some(_)) => true,
+        };
+        for (_, ns_data) in branch.data.iter().filter(|(ns, _)| own(ns)) {
+            for key in TASK_KEYS {
+                let Some(value) = ns_data.get(*key) else {
+                    continue;
+                };
+                let at_fork = forked.and_then(|m| m.get(*key));
+                if at_fork == Some(value) {
+                    continue;
+                }
+                let now = base_shared.and_then(|m| m.get(*key));
+                if now == at_fork || branch.updated_at > base.updated_at {
+                    data.insert(Value::from(*key), value.clone());
+                }
+            }
+        }
+    }
+    data
+}
+
+fn shared_data(file: &Loaded) -> Option<&Mapping> {
+    file.data
+        .iter()
+        .find(|(ns, _)| ns.is_none())
+        .map(|(_, data)| data)
+}
+
+/// A decision's `fields_changed`, if it records one.
+fn fields_changed(decision: &Value) -> Option<Vec<String>> {
+    match decision.get("fields_changed")? {
+        Value::Sequence(keys) => Some(
+            keys.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// A scalar as text; a list as `a, b`.
+fn scalar_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Sequence(items) => items.iter().map(scalar_text).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    }
+}
+
+fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// Board items for `agent`: ready tasks, tasks others finished, and tasks it
+/// had claimed that now belong to someone else. Identities change only when
+/// what is announced changes, so each is shown once.
+fn board_items(agent: &str, tasks: &[Task], out: &mut Collector) {
+    for task in tasks {
+        let owner = task.owner.clone().unwrap_or_default();
+        let generation = task.generation.to_string();
+        let item = |kind, id: String, detail: String| InboxItem {
+            id,
+            thread: task.thread.clone(),
+            kind,
+            from: owner.clone(),
+            key: task.id.clone(),
+            text: task.title.clone(),
+            detail,
+            file: task.file.clone(),
+            when: task.when,
+        };
+        if task.readiness(agent, tasks) == Readiness::Ready {
+            let id = item_id(&[
+                &task.thread,
+                "ready",
+                &task.status,
+                &owner,
+                &task.needs.join(","),
+                &task.title,
+                &generation,
+            ]);
+            out.push(item(ItemKind::Ready, id, task.scope()));
+        }
+        let mine = owner == agent;
+        if task.is("done") && !mine {
+            let id = item_id(&[&task.thread, "done", &owner, &generation]);
+            out.push(item(ItemKind::Done, id, String::new()));
+        }
+        if !mine && !owner.is_empty() && task.claimers.contains(agent) {
+            let id = item_id(&[&task.thread, "claimed", &owner, &generation]);
+            out.push(item(ItemKind::Claimed, id, String::new()));
+        }
+    }
+}
+
+/// Every task under some paths, for `clan inbox --board`.
+#[derive(Debug, Default)]
+pub struct Board {
+    pub agent: String,
+    pub root: PathBuf,
+    /// Ordered by task id (`T2` before `T10`).
+    pub tasks: Vec<Task>,
+    pub warnings: Vec<String>,
+}
+
+/// Read every task under `paths` (default `.`). Records nothing.
+pub fn board(agent: &str, paths: &[PathBuf]) -> Board {
+    let paths = scan_paths(&InboxOptions {
+        paths: paths.to_vec(),
+        ..InboxOptions::default()
+    });
+    let scan = scan(agent, &paths);
+    let mut tasks = scan.tasks;
+    tasks.sort_by(|a, b| {
+        natural_key(&a.id)
+            .cmp(&natural_key(&b.id))
+            .then(a.thread.cmp(&b.thread))
+    });
+    let mut warnings = scan.warnings;
+    warnings.extend(scan.unreadable);
+    Board {
+        agent: agent.to_string(),
+        root: scan.root,
+        tasks,
+        warnings,
+    }
+}
+
+impl Board {
+    /// A table: task, status, owner, ready for the agent, title, scope.
+    pub fn lines(&self) -> Vec<String> {
+        if self.tasks.is_empty() {
+            return vec![format!("board: no tasks under {}", self.root.display())];
+        }
+        let ready = format!("READY ({})", self.agent);
+        let mut rows = vec![[
+            "TASK".to_string(),
+            "STATUS".into(),
+            "OWNER".into(),
+            ready,
+            "TITLE".into(),
+            "SCOPE".into(),
+        ]];
+        for t in &self.tasks {
+            rows.push([
+                t.id.clone(),
+                if t.status.is_empty() {
+                    "?".into()
+                } else {
+                    t.status.clone()
+                },
+                t.owner.clone().unwrap_or_else(|| "-".into()),
+                t.readiness(&self.agent, &self.tasks).label(),
+                t.title.clone(),
+                t.scope(),
+            ]);
+        }
+        let mut widths = [0usize; 6];
+        for row in &rows {
+            for (w, cell) in widths.iter_mut().zip(row) {
+                *w = (*w).max(cell.chars().count());
+            }
+        }
+        rows.iter()
+            .map(|row| {
+                let mut line = String::new();
+                for (i, cell) in row.iter().enumerate() {
+                    if i + 1 == row.len() {
+                        line.push_str(cell);
+                    } else {
+                        line.push_str(&format!("{cell:<w$}  ", w = widths[i]));
+                    }
+                }
+                line.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    /// The first task the agent can claim now.
+    pub fn first_ready(&self) -> Option<&Task> {
+        self.tasks
+            .iter()
+            .find(|t| t.readiness(&self.agent, &self.tasks) == Readiness::Ready)
+    }
+}
+
+/// `T2` before `T10`: text and numbers compared as such.
+fn natural_key(id: &str) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut digits = String::new();
+    for c in id.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else {
+            if !digits.is_empty() {
+                out.push((
+                    std::mem::take(&mut text),
+                    digits.parse().unwrap_or(u64::MAX),
+                ));
+                digits.clear();
+            }
+            text.push(c);
+        }
+    }
+    out.push((text, digits.parse().unwrap_or(0)));
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +889,7 @@ pub fn scan(agent: &str, paths: &[PathBuf]) -> Scan {
     }
 
     let mut threads: BTreeMap<String, Vec<Loaded>> = BTreeMap::new();
+    let mut unreadable = Vec::new();
     let count = files.len();
     for file in files {
         let rel = rel_path(&root, &file);
@@ -302,7 +902,7 @@ pub fn scan(agent: &str, paths: &[PathBuf]) -> Scan {
                     .or_default()
                     .push(loaded);
             }
-            Err(e) => warnings.push(format!("skipping {rel}: {e}")),
+            Err(e) => unreadable.push(format!("skipping {rel}: {e}")),
         }
     }
 
@@ -310,11 +910,18 @@ pub fn scan(agent: &str, paths: &[PathBuf]) -> Scan {
     for (thread, files) in &threads {
         collect_thread(agent, thread, files, &mut out);
     }
+    let tasks: Vec<Task> = threads
+        .iter()
+        .filter_map(|(thread, files)| Task::read(thread, files))
+        .collect();
+    board_items(agent, &tasks, &mut out);
     Scan {
         root,
         items: out.items,
         known: out.known.into_iter().collect(),
         warnings,
+        unreadable,
+        tasks,
         files: count,
     }
 }
@@ -413,6 +1020,7 @@ struct Loaded {
     thread: String,
     /// `fork.agent_id` from the manifest: the agent whose branch this is.
     fork_agent: Option<String>,
+    title: Option<String>,
     updated_at: Option<DateTime<Utc>>,
     /// Data mappings: `None` for `shared/data.yaml`, else the namespace id.
     data: Vec<(Option<String>, Mapping)>,
@@ -464,6 +1072,7 @@ fn load(path: &Path, warnings: &mut Vec<String>) -> Result<Loaded, String> {
                     .and_then(|f| f.get("agent_id"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
+                loaded.title = value.get("title").map(scalar_text);
                 loaded.updated_at = value
                     .get("updated_at")
                     .and_then(Value::as_str)
@@ -552,6 +1161,7 @@ fn collect_thread(agent: &str, thread: &str, files: &[Loaded], out: &mut Collect
                         .unwrap_or_else(|| "?".into()),
                     key: key.to_string(),
                     text: one_line(value),
+                    detail: String::new(),
                     file: f.rel.clone(),
                     when: message_time(value, f.updated_at),
                 });
@@ -578,6 +1188,7 @@ fn collect_thread(agent: &str, thread: &str, files: &[Loaded], out: &mut Collect
                     from: d.agent,
                     key: d.action,
                     text: d.rationale,
+                    detail: String::new(),
                     file: f.rel.clone(),
                     when: d.when,
                 });
@@ -867,7 +1478,7 @@ mod tests {
     /// tasks/T03.clan owned by `owner`, with a branch per agent in `branches`
     /// carrying `ns_data` / `ns_decisions` in its namespace.
     fn task(t: &Tmp, owner: &str, branches: &[(&str, &str, &str)]) {
-        let shared = format!("task: T03\nowner: {owner}\nstatus: open\n");
+        let shared = format!("task: T03\nowner: {owner}\nstatus: claimed\n");
         let m = manifest(None);
         t.clan(
             "repo/tasks/T03.clan",
@@ -1171,5 +1782,435 @@ mod tests {
         assert_eq!(message_time("hi to:x", Some(anchor)), None);
         let p = default_state_path("a/b c", Path::new("/r")).unwrap();
         assert!(p.ends_with(format!("clan/inbox/a_b_c-{}.json", &item_id(&["/r"])[..16])));
+    }
+
+    // --- The task board ---
+
+    /// One decision of a chain: `(id, agent, action, fields_changed)`.
+    type D<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
+
+    fn chain(decisions: &[D]) -> String {
+        let mut out = "decisions:\n".to_string();
+        for (n, (id, agent, action, fields)) in decisions.iter().enumerate() {
+            out.push_str(&format!(
+                "- id: {id}\n  agent: {agent}\n  action: {action}\n  rationale: ''\n  \
+                 timestamp: 2026-12-22T16:{:02}:00+00:00\n",
+                10 + n
+            ));
+            if !fields.is_empty() {
+                out.push_str(&format!("  fields_changed: [{}]\n", fields.join(", ")));
+            }
+        }
+        out
+    }
+
+    const CREATED: D = (
+        "d_c",
+        "chair",
+        "created",
+        &["task", "status", "owner", "needs", "not_by"],
+    );
+
+    /// `repo/tasks/<id>.clan` titled `title` with shared `data` and `decisions`.
+    fn task_file(t: &Tmp, id: &str, title: &str, data: &str, decisions: &[D]) -> PathBuf {
+        let m = format!(
+            "clan_version: 1\nclan_version_minor: 2\ntitle: {title}\n\
+             updated_at: 2026-12-22T16:30:00+00:00\n"
+        );
+        let data = format!("task: {id}\n{data}");
+        let chain = chain(decisions);
+        t.clan(
+            &format!("repo/tasks/{id}.clan"),
+            &[
+                ("manifest.yaml", m.as_str()),
+                ("shared/data.yaml", data.as_str()),
+                ("agent/decision-chain.yaml", chain.as_str()),
+            ],
+        )
+    }
+
+    fn board_lines(r: &InboxReport) -> Vec<String> {
+        r.items
+            .iter()
+            .filter(|i| i.kind.is_board())
+            .map(|i| format!("{} {}", i.thread, i.describe()))
+            .collect()
+    }
+
+    #[test]
+    fn ready_once_its_needs_are_done() {
+        let t = Tmp::new("ready");
+        let claimed_t01: &[D] = &[CREATED, ("d_1", "sai", "claimed T01", &["owner", "status"])];
+        task_file(
+            &t,
+            "T01",
+            "Tokenizer",
+            "status: claimed\nowner: sai\nneeds: none\n",
+            claimed_t01,
+        );
+        task_file(
+            &t,
+            "T09",
+            "Parse numbers",
+            "status: open\nowner: none\nneeds: T01, T07\nnot_by: none\n\
+             files: calc/parser.py\nsymbols: parse_number\n",
+            &[CREATED],
+        );
+        task_file(
+            &t,
+            "T07",
+            "Lexer",
+            "status: done\nowner: shrey\n",
+            &[CREATED],
+        );
+        let r = t.run("shrey", false, false);
+        assert!(board_lines(&r).is_empty(), "{:?}", descriptions(&r));
+        let b = board("shrey", &[t.0.join("repo")]);
+        let t09 = b.tasks.iter().find(|t| t.id == "T09").unwrap();
+        assert_eq!(
+            t09.readiness("shrey", &b.tasks),
+            Readiness::Blocked(vec!["T01".into()]),
+            "T07 is done; T01 is not"
+        );
+
+        // T01 is finished: T09 is ready, and T01 done is news.
+        let done: &[D] = &[CREATED, claimed_t01[1], ("d_2", "sai", "done", &["status"])];
+        task_file(&t, "T01", "Tokenizer", "status: done\nowner: sai\n", done);
+        let r = t.run("shrey", false, false);
+        assert_eq!(
+            board_lines(&r),
+            vec![
+                "tasks/T09 ready to claim: Parse numbers  \
+                 [files: calc/parser.py; symbols: parse_number]",
+                "tasks/T01 done by sai: Tokenizer",
+            ],
+            "ready first"
+        );
+        assert_eq!(r.items[0].kind, ItemKind::Ready);
+        assert!(r.lines()[0].starts_with("tasks/T09  ready to claim"));
+        assert!(
+            r.summary()
+                .starts_with("inbox: 2 new for shrey (1 ready, 1 done, 0 messages"),
+            "{}",
+            r.summary()
+        );
+        assert!(t.run("shrey", false, false).items.is_empty(), "each once");
+
+        // An unknown need is never done.
+        task_file(&t, "T10", "X", "status: open\nneeds: T99\n", &[CREATED]);
+        assert!(t.run("shrey", false, true).items.is_empty());
+    }
+
+    #[test]
+    fn not_by_bars_an_agent_or_the_owner_of_a_task() {
+        let t = Tmp::new("notby");
+        task_file(&t, "T01", "A", "status: done\nowner: shrey\n", &[CREATED]);
+        task_file(
+            &t,
+            "T05",
+            "Test A",
+            "status: open\nneeds: T01\nnot_by: owner of T01\n",
+            &[CREATED],
+        );
+        task_file(&t, "T06", "B", "status: open\nnot_by: sai\n", &[CREATED]);
+        let ready = |agent: &str| -> Vec<String> {
+            t.run(agent, true, true)
+                .items
+                .into_iter()
+                .filter(|i| i.kind == ItemKind::Ready)
+                .map(|i| i.key)
+                .collect()
+        };
+        assert_eq!(ready("shrey"), vec!["T06"], "shrey owns T01");
+        assert_eq!(ready("sai"), vec!["T05"], "not_by: sai");
+        assert_eq!(ready("bob"), vec!["T05", "T06"]);
+        let b = board("shrey", &[t.0.join("repo")]);
+        let label = |id: &str| {
+            let task = b.tasks.iter().find(|t| t.id == id).unwrap();
+            task.readiness("shrey", &b.tasks).label()
+        };
+        assert_eq!(label("T05"), "no (not_by: owner of T01)");
+        assert_eq!(label("T06"), "yes");
+        assert_eq!(label("T01"), "no");
+    }
+
+    #[test]
+    fn a_reopened_task_is_announced_again_but_not_for_unrelated_changes() {
+        let t = Tmp::new("reopen");
+        let open = "status: open\nowner: none\nneeds: none\n";
+        task_file(&t, "T09", "Parse", open, &[CREATED]);
+        let first = t.run("shrey", false, false);
+        assert_eq!(board_lines(&first), vec!["tasks/T09 ready to claim: Parse"]);
+
+        // Another key, a message and a decision that wrote neither status nor
+        // owner: not news about the task.
+        let note: D = ("d_n", "chair", "noted", &["files", "msg_chair_001"]);
+        let busy = format!("{open}files: a.py\nmsg_chair_001: 'to:bob | hi'\n");
+        task_file(&t, "T09", "Parse", &busy, &[CREATED, note]);
+        assert!(t.run("shrey", false, false).items.is_empty());
+
+        // Claimed, finished, reopened: ready again.
+        let claim: D = ("d_1", "sai", "claimed T09", &["owner", "status"]);
+        let done: D = ("d_2", "sai", "done", &["status"]);
+        let reopen: D = ("d_3", "chair", "reopened", &["status", "owner"]);
+        task_file(
+            &t,
+            "T09",
+            "Parse",
+            "status: claimed\nowner: sai\n",
+            &[CREATED, note, claim],
+        );
+        assert!(t.run("shrey", false, false).items.is_empty(), "not mine");
+        task_file(
+            &t,
+            "T09",
+            "Parse",
+            "status: done\nowner: sai\n",
+            &[CREATED, note, claim, done],
+        );
+        assert_eq!(
+            board_lines(&t.run("shrey", false, false)),
+            vec!["tasks/T09 done by sai: Parse"]
+        );
+        task_file(
+            &t,
+            "T09",
+            "Parse",
+            open,
+            &[CREATED, note, claim, done, reopen],
+        );
+        assert_eq!(
+            board_lines(&t.run("shrey", false, false)),
+            vec!["tasks/T09 ready to claim: Parse"]
+        );
+
+        // A new title or new needs: announced again.
+        task_file(
+            &t,
+            "T09",
+            "Parse ints",
+            open,
+            &[CREATED, note, claim, done, reopen],
+        );
+        assert_eq!(t.run("shrey", false, false).items.len(), 1);
+        let needs = "status: open\nowner: none\nneeds: T01\n";
+        task_file(&t, "T01", "A", "status: done\nowner: shrey\n", &[CREATED]);
+        task_file(
+            &t,
+            "T09",
+            "Parse ints",
+            needs,
+            &[CREATED, note, claim, done, reopen],
+        );
+        assert_eq!(
+            board_lines(&t.run("shrey", false, false)),
+            vec!["tasks/T09 ready to claim: Parse ints"]
+        );
+    }
+
+    #[test]
+    fn done_is_news_for_everyone_but_its_owner() {
+        let t = Tmp::new("done");
+        task_file(
+            &t,
+            "T02",
+            "Parser",
+            "status: done\nowner: sai\n",
+            &[CREATED],
+        );
+        assert!(board_lines(&t.run("sai", false, true)).is_empty());
+        assert_eq!(
+            board_lines(&t.run("shrey", false, true)),
+            vec!["tasks/T02 done by sai: Parser"]
+        );
+        assert_eq!(t.run("bob", false, true).items.len(), 1);
+    }
+
+    #[test]
+    fn a_lost_claim_is_reported_to_the_loser_only() {
+        let t = Tmp::new("lost");
+        // Both claimed at once; the merge kept sai's value and both decisions.
+        task_file(
+            &t,
+            "T09",
+            "Parse",
+            "status: claimed\nowner: sai\n",
+            &[
+                CREATED,
+                ("d_s", "shrey", "claimed T09", &["owner", "status"]),
+                ("d_a", "sai", "claimed T09", &["owner", "status"]),
+            ],
+        );
+        assert_eq!(
+            board_lines(&t.run("shrey", false, false)),
+            vec!["tasks/T09 claimed by sai (not you)"]
+        );
+        assert!(t.run("shrey", false, false).items.is_empty());
+        assert!(board_lines(&t.run("sai", false, true)).is_empty());
+        assert!(
+            board_lines(&t.run("chair", false, true)).is_empty(),
+            "creating is not claiming"
+        );
+    }
+
+    #[test]
+    fn the_board_is_a_table_of_every_task() {
+        let t = Tmp::new("board");
+        task_file(&t, "T10", "Ten", "status: open\nneeds: T02\n", &[CREATED]);
+        task_file(
+            &t,
+            "T02",
+            "Two",
+            "status: claimed\nowner: sai\nfiles: a.py\n",
+            &[CREATED],
+        );
+        task_file(
+            &t,
+            "T03",
+            "Three",
+            "status: open\nowner: none\nfiles: b.py\nsymbols: f, g\n",
+            &[CREATED],
+        );
+        t.clan("repo/plan/base.clan", &[("shared/data.yaml", "goal: x\n")]);
+        let b = board("shrey", &[t.0.join("repo")]);
+        assert_eq!(
+            b.lines(),
+            vec![
+                "TASK  STATUS   OWNER  READY (shrey)   TITLE  SCOPE",
+                "T02   claimed  sai    no              Two    files: a.py",
+                "T03   open     -      yes             Three  files: b.py; symbols: f, g",
+                "T10   open     -      blocked by T02  Ten",
+            ],
+            "ordered T2 < T10, plan/base is not a task"
+        );
+        assert_eq!(b.first_ready().map(|t| t.id.as_str()), Some("T03"));
+        assert!(!t.state().exists(), "the board records nothing");
+    }
+
+    #[test]
+    fn legacy_branch_claims_are_laid_over_the_shared_data() {
+        let t = Tmp::new("legacy");
+        let shared = "task: T03\nstatus: open\nowner: none\n";
+        let base = |updated: &str, data: &str| {
+            let m = format!("title: Eval\nupdated_at: {updated}\n");
+            t.clan(
+                "repo/tasks/T03.clan",
+                &[("manifest.yaml", m.as_str()), ("shared/data.yaml", data)],
+            );
+        };
+        base("2026-12-22T16:00:00Z", shared);
+        let m = "title: Eval\nupdated_at: 2026-12-22T16:10:00Z\nfork:\n  agent_id: sai\n";
+        t.clan(
+            "repo/tasks/T03/sai.clan",
+            &[
+                ("manifest.yaml", m),
+                ("shared/data.yaml", shared),
+                (
+                    "agents/sai/data.yaml",
+                    "owner: sai\nstatus: claimed\nnote: x\n",
+                ),
+                // Another agent's namespace in sai's branch is not sai's.
+                ("agents/bob/data.yaml", "owner: bob\n"),
+            ],
+        );
+        let tasks = || board("shrey", &[t.0.join("repo")]).tasks;
+        let task = &tasks()[0];
+        assert_eq!(
+            (task.status.as_str(), task.owner.as_deref()),
+            ("claimed", Some("sai"))
+        );
+
+        // The base changed a key since the fork: the later file wins.
+        base(
+            "2026-12-22T16:20:00Z",
+            "task: T03\nstatus: done\nowner: none\n",
+        );
+        let task = &tasks()[0];
+        assert_eq!(
+            (task.status.as_str(), task.owner.as_deref()),
+            ("done", Some("sai"))
+        );
+        base(
+            "2026-12-22T16:05:00Z",
+            "task: T03\nstatus: done\nowner: none\n",
+        );
+        assert_eq!(tasks()[0].status, "claimed");
+    }
+
+    #[test]
+    fn wait_returns_as_soon_as_something_arrives() {
+        use std::time::{Duration, Instant};
+        let t = Tmp::new("wait");
+        task_file(&t, "T01", "A", "status: done\nowner: shrey\n", &[CREATED]);
+        let opts = InboxOptions {
+            agent: "shrey".into(),
+            paths: vec![t.0.join("repo")],
+            state: Some(t.state()),
+            ..InboxOptions::default()
+        };
+        // The first run shows chair's decision in shrey's T01; then quiet.
+        assert_eq!(inbox(&opts).items.len(), 1);
+        assert!(inbox(&opts).items.is_empty());
+
+        let dir = t.0.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let t = Tmp(dir);
+            // Half a file first, as if it were being written right now.
+            let path = t.0.join("repo/tasks/T09.clan");
+            std::fs::write(&path, b"PK\x03\x04 half").unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            task_file(&t, "T09", "Parse", "status: open\nneeds: T01\n", &[CREATED]);
+            std::mem::forget(t);
+        });
+        let start = Instant::now();
+        let r = wait(
+            &opts,
+            Duration::from_millis(50),
+            Some(Duration::from_secs(20)),
+        );
+        writer.join().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(r.timed_out.is_none());
+        assert_eq!(board_lines(&r), vec!["tasks/T09 ready to claim: Parse"]);
+        assert!(
+            r.warnings.is_empty(),
+            "a half-written file is not warned about: {:?}",
+            r.warnings
+        );
+        assert!(
+            r.recorded && inbox(&opts).items.is_empty(),
+            "recorded as seen"
+        );
+    }
+
+    #[test]
+    fn wait_times_out_cleanly() {
+        use std::time::{Duration, Instant};
+        let t = Tmp::new("timeout");
+        task_file(&t, "T01", "A", "status: done\nowner: shrey\n", &[CREATED]);
+        let opts = InboxOptions {
+            agent: "shrey".into(),
+            paths: vec![t.0.join("repo")],
+            state: Some(t.state()),
+            ..InboxOptions::default()
+        };
+        inbox(&opts);
+        let seen = std::fs::read(t.state()).unwrap();
+        let start = Instant::now();
+        let r = wait(
+            &opts,
+            Duration::from_millis(50),
+            Some(Duration::from_millis(300)),
+        );
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert!(r.items.is_empty());
+        assert_eq!(r.timed_out, Some(Duration::from_millis(300)));
+        assert_eq!(r.summary(), "inbox: nothing new for shrey after 0 s");
+        assert_eq!(std::fs::read(t.state()).unwrap(), seen, "nothing recorded");
     }
 }

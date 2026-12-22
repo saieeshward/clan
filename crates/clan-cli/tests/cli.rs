@@ -2028,3 +2028,138 @@ fn inbox_reports_messages_and_activity_once() {
     assert_eq!(inbox(&[]), "inbox: nothing new for shrey\n");
     assert!(inbox(&["--all", "--peek"]).contains("message from sai"));
 }
+
+#[test]
+fn inbox_board_ready_and_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path().join("seen.json");
+    let state = state.to_str().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let task = |id: &str, title: &str, sets: &[&str]| {
+        let file = dir.path().join(format!("tasks/{id}.clan"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let file = file.to_str().unwrap().to_string();
+        let out = clan(&[
+            "create",
+            "--title",
+            title,
+            "--brief",
+            "b",
+            "--no-render",
+            "--output",
+            &file,
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let task = format!("task={id}");
+        let mut args = vec!["patch-data", &file, "--set", &task];
+        for set in sets {
+            args.extend_from_slice(&["--set", set]);
+        }
+        args.extend_from_slice(&["--agent", "chair", "--action", "created"]);
+        let out = clan(&args);
+        assert!(out.status.success(), "{}", stderr(&out));
+    };
+    task(
+        "T01",
+        "Tokenizer",
+        &["status=done", "owner=shrey", "needs=none"],
+    );
+    task(
+        "T09",
+        "Parse numbers",
+        &[
+            "status=open",
+            "owner=none",
+            "needs=T01",
+            "not_by=none",
+            "files=calc/parser.py",
+        ],
+    );
+
+    let out = clan(&["inbox", "sai", root, "--board"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let board = stdout(&out);
+    assert!(
+        board.starts_with("TASK  STATUS  OWNER  READY (sai)  TITLE"),
+        "{board}"
+    );
+    assert!(
+        board.contains("T09   open    -      yes          Parse numbers  files: calc/parser.py"),
+        "{board}"
+    );
+    assert!(
+        stderr(&out).contains("next: claim: clan patch-data"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = clan(&["inbox", "sai", root, "--state", state]);
+    let text = stdout(&out);
+    assert!(
+        text.starts_with("tasks/T09  ready to claim: Parse numbers  [files: calc/parser.py]\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("tasks/T01  done by shrey: Tokenizer"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("(1 ready, 1 done, 0 messages, 0 decisions) in 2 threads\n"),
+        "{text}"
+    );
+    assert!(
+        stderr(&out)
+            .contains("--set owner=sai --set status=claimed --agent sai --action \"claimed T09\""),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = clan(&[
+        "inbox",
+        "sai",
+        root,
+        "--state",
+        state,
+        "--wait",
+        "--timeout",
+        "1",
+        "--interval",
+        "0.2",
+    ]);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "inbox: nothing new for sai after 1 s\n");
+
+    // A waiting agent is woken by a new task.
+    let waiter = Command::new(env!("CARGO_BIN_EXE_clan"))
+        .args([
+            "inbox",
+            "sai",
+            root,
+            "--state",
+            state,
+            "--wait",
+            "--timeout",
+            "30",
+            "--interval",
+            "0.2",
+        ])
+        .env("CLAN_NO_BANNER", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    task(
+        "T10",
+        "Parse names",
+        &["status=open", "owner=none", "needs=T01"],
+    );
+    let out = waiter.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "tasks/T10  ready to claim: Parse names\n\
+         inbox: 1 new for sai (1 ready, 0 messages, 0 decisions) in 1 thread\n"
+    );
+}

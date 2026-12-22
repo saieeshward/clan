@@ -136,9 +136,11 @@ enum Commands {
     /// `*.clan merge=clan` to .gitattributes and the driver to .git/config.
     GitSetup,
     /// Show what is new for one agent across a tree of .clan files (spec
-    /// §24.6): `msg_*` keys addressed `to:<agent>` or `to:all` by someone
-    /// else, and decisions others recorded in threads the agent owns or has a
-    /// branch in. What is shown is recorded as seen, outside the repository.
+    /// §24.6): tasks ready to claim, tasks others finished, a claim it lost,
+    /// `msg_*` keys addressed `to:<agent>` or `to:all` by someone else, and
+    /// decisions others recorded in threads the agent owns or has a branch
+    /// in. What is shown is recorded as seen, outside the repository. When
+    /// idle, keep `clan inbox <agent> --wait` running to be woken by news.
     Inbox {
         /// Your agent id.
         agent: String,
@@ -154,6 +156,20 @@ enum Commands {
         /// $XDG_STATE_HOME/clan/inbox/ (default ~/.local/state/clan/inbox/).
         #[arg(long)]
         state: Option<PathBuf>,
+        /// Print every task as a table (status, owner, whether you can take
+        /// it), seen or not; records nothing.
+        #[arg(long, conflicts_with_all = ["all", "wait"])]
+        board: bool,
+        /// Block until something new arrives, print it as usual and exit 0.
+        /// Run it in the background while idle.
+        #[arg(long, conflicts_with = "all")]
+        wait: bool,
+        /// With --wait: seconds between checks (only changed files are read).
+        #[arg(long, value_name = "SECS", default_value_t = 3.0)]
+        interval: f64,
+        /// With --wait: give up after this many seconds and exit 0 (0 = never).
+        #[arg(long, value_name = "SECS", default_value_t = 1800)]
+        timeout: u64,
     },
     /// Materialise the human view from the structured members (spec §23).
     Render {
@@ -536,16 +552,25 @@ fn main() -> Result<()> {
             all,
             peek,
             state,
-        } => cmd_inbox(
-            InboxOptions {
+            board,
+            wait,
+            interval,
+            timeout,
+        } => {
+            let opts = InboxOptions {
                 agent,
                 paths,
                 state,
                 all,
                 peek,
-            },
-            &hints,
-        ),
+            };
+            if board {
+                cmd_inbox_board(opts, &hints)
+            } else {
+                let wait = wait.then_some((interval, timeout));
+                cmd_inbox(opts, wait, &hints)
+            }
+        }
         Commands::Render { file } => cmd_render(file, &hints),
         Commands::Validate { file, strict } => cmd_validate(file, strict, &hints),
         Commands::Read { section } => cmd_read(section),
@@ -1077,12 +1102,63 @@ fn cmd_git_setup(hints: &Hints) -> Result<()> {
     Ok(())
 }
 
-fn cmd_inbox(opts: InboxOptions, hints: &Hints) -> Result<()> {
+/// The hint for claiming a task (spec §24.6): one shared key, so two
+/// simultaneous claims collide and the second is refused.
+fn claim_hint(root: &std::path::Path, file: &str, task: &str, me: &str) -> String {
+    let path = root.join(file);
+    let shown = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| {
+            path.strip_prefix(cwd)
+                .ok()
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or(path);
+    format!(
+        "claim: clan patch-data {} --set owner={me} --set status=claimed --agent {me} \
+         --action \"claimed {task}\", then clansync submit; if clansync status says PAUSED \
+         you lost the race: clansync resolve, then take another",
+        shown.display()
+    )
+}
+
+fn cmd_inbox_board(opts: InboxOptions, hints: &Hints) -> Result<()> {
+    anyhow::ensure!(
+        !opts.agent.trim().is_empty(),
+        "give your agent id: clan inbox <agent-id> --board [PATH...]"
+    );
+    let board = clan_sdk::inbox::board(&opts.agent, &opts.paths);
+    for warning in &board.warnings {
+        eprintln!("warning: {warning}");
+    }
+    for line in board.lines() {
+        println!("{line}");
+    }
+    if let Some(task) = board.first_ready() {
+        hints.emit(&[claim_hint(&board.root, &task.file, &task.id, &board.agent)]);
+    }
+    Ok(())
+}
+
+fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Result<()> {
     anyhow::ensure!(
         !opts.agent.trim().is_empty(),
         "give your agent id: clan inbox <agent-id> [PATH...]"
     );
-    let report = inbox(&opts);
+    let report = match wait {
+        Some((interval, timeout)) => {
+            anyhow::ensure!(
+                interval.is_finite() && interval > 0.0,
+                "--interval must be a positive number of seconds"
+            );
+            clan_sdk::inbox::wait(
+                &opts,
+                std::time::Duration::from_secs_f64(interval),
+                (timeout > 0).then(|| std::time::Duration::from_secs(timeout)),
+            )
+        }
+        None => inbox(&opts),
+    };
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
@@ -1092,6 +1168,13 @@ fn cmd_inbox(opts: InboxOptions, hints: &Hints) -> Result<()> {
     println!("{}", report.summary());
     let me = &report.agent;
     let mut next = Vec::new();
+    if let Some(item) = report
+        .items
+        .iter()
+        .find(|i| i.kind == clan_sdk::ItemKind::Ready)
+    {
+        next.push(claim_hint(&report.root, &item.file, &item.key, me));
+    }
     if let Some(item) = report
         .items
         .iter()
@@ -1106,6 +1189,12 @@ fn cmd_inbox(opts: InboxOptions, hints: &Hints) -> Result<()> {
     if report.recorded && !report.items.is_empty() {
         next.push(format!(
             "these are now marked seen; `clan inbox {me} --all` shows them again"
+        ));
+    }
+    if report.items.is_empty() {
+        next.push(format!(
+            "idle? keep `clan inbox {me} --wait` running in the background: it exits, \
+             printing the news, as soon as work or a message arrives"
         ));
     }
     hints.emit(&next);
