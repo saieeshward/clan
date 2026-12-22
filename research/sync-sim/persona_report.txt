@@ -1,0 +1,60 @@
+R1 0 invariants ok landed total 10 parked 0 abandoned 0
+  M1 ('opus', 'lead') {'landed': 1} {'provider': 'opus', 'role': 'lead', 'valid': 1, 'invalid': {}, 'ops': {'add': 1}, 'turns': 1}
+  M2 ('sonnet', 'feature') {'landed': 2} {'provider': 'sonnet', 'role': 'feature', 'valid': 2, 'invalid': {}, 'ops': {'add': 1, 'modify': 1}, 'turns': 2}
+  M3 ('codex', 'hotfix') {'landed': 2} {'provider': 'codex', 'role': 'hotfix', 'valid': 2, 'invalid': {}, 'ops': {'modify': 2}, 'turns': 2}
+  M4 ('haiku', 'qa') {'landed': 3} {'provider': 'haiku', 'role': 'qa', 'valid': 3, 'invalid': {}, 'ops': {'add': 3}, 'turns': 3}
+  M5 ('qwen', 'bot') {'landed': 2} {'provider': 'qwen', 'role': 'bot', 'valid': 2, 'invalid': {}, 'ops': {'modify': 1, 'add': 1}, 'turns': 2}
+R2 0 invariants ok landed total 14 parked 0 abandoned 0
+  M1 ('qwen', 'junior') {'landed': 3} {'provider': 'qwen', 'role': 'junior', 'valid': 3, 'invalid': {}, 'ops': {'modify': 3}, 'turns': 3}
+  M2 ('opus', 'senior') {'landed': 2} {'provider': 'opus', 'role': 'senior', 'valid': 2, 'invalid': {}, 'ops': {'add': 2}, 'turns': 2}
+  M3 ('haiku', 'lint') {'landed': 3} {'provider': 'haiku', 'role': 'lint', 'valid': 3, 'invalid': {}, 'ops': {'modify': 3}, 'turns': 3}
+  M4 ('sonnet', 'normal') {'landed': 4} {'provider': 'sonnet', 'role': 'normal', 'valid': 4, 'invalid': {}, 'ops': {'modify': 4}, 'turns': 4}
+  M5 ('gemini', 'junior') {'landed': 2} {'provider': 'gemini', 'role': 'junior', 'valid': 2, 'invalid': {}, 'ops': {'modify': 2}, 'turns': 2}
+R3 0 invariants ok landed total 9 parked 0 abandoned 0
+  M1 ('sonnet', 'refactor') {'landed': 2} {'provider': 'sonnet', 'role': 'refactor', 'valid': 2, 'invalid': {}, 'ops': {'rename': 2}, 'turns': 2}
+  M2 ('codex', 'feature') {'landed': 1} {'provider': 'codex', 'role': 'feature', 'valid': 1, 'invalid': {'invalid_edit': 1}, 'ops': {'add': 1}, 'turns': 2}
+  M3 ('haiku', 'feature') {'landed': 2} {'provider': 'haiku', 'role': 'feature', 'valid': 2, 'invalid': {}, 'ops': {'add': 1, 'modify': 1}, 'turns': 2}
+  M4 ('gemini', 'feature') {'landed': 1} {'provider': 'gemini', 'role': 'feature', 'valid': 1, 'invalid': {}, 'ops': {'add': 1}, 'turns': 1}
+  M5 ('qwen', 'feature') {'landed': 3} {'provider': 'qwen', 'role': 'feature', 'valid': 3, 'invalid': {'invalid_edit': 1}, 'ops': {'modify': 1, 'add': 2}, 'turns': 4}
+R4 0 invariants ok landed total 2539 parked 0 abandoned 7
+  M1 ('haiku', 'returning') {'landed': 1, 'abandoned': 1} {'provider': 'haiku', 'role': 'returning', 'valid': 2, 'invalid': {'invalid_edit': 2}, 'ops': {'modify': 2}, 'turns': 4}
+  M2 scripted default agent: made 632 landed 631
+  M3 scripted default agent: made 651 landed 650
+  M4 scripted default agent: made 587 landed 585
+  M5 scripted default agent: made 674 landed 672
+R5 0 invariants ok landed total 11 parked 0 abandoned 0
+  M1 ('sonnet', 'normal') {'landed': 2} {'provider': 'sonnet', 'role': 'normal', 'valid': 2, 'invalid': {}, 'ops': {'modify': 2}, 'turns': 2}
+  M2 ('codex', 'normal') {'landed': 2} {'provider': 'codex', 'role': 'normal', 'valid': 2, 'invalid': {}, 'ops': {'modify': 2}, 'turns': 2}
+  M3 ('gemini', 'normal') {'landed': 2} {'provider': 'gemini', 'role': 'normal', 'valid': 2, 'invalid': {}, 'ops': {'modify': 2}, 'turns': 2}
+  M4 ('opus', 'normal') {'landed': 1} {'provider': 'opus', 'role': 'normal', 'valid': 1, 'invalid': {'invalid_edit': 1}, 'ops': {'add': 1}, 'turns': 2}
+  M5 ('qwen', 'confused') {'landed': 4} {'provider': 'qwen', 'role': 'confused', 'valid': 4, 'invalid': {}, 'ops': {'modify': 4}, 'turns': 4}
+R6a 0 invariants ok landed total 10 parked 0 abandoned 1
+  M1 ('opus', 'normal') {'landed': 1} {'provider': 'opus', 'role': 'normal', 'valid': 1, 'invalid': {}, 'ops': {'modify': 1}, 'turns': 1}
+  M2 ('haiku', 'normal') {'landed': 1} {'provider': 'haiku', 'role': 'normal', 'valid': 1, 'invalid': {}, 'ops': {'modify': 1}, 'turns': 1}
+  M3 ('gemini', 'normal') {'landed': 1, 'abandoned': 1} {'provider': 'gemini', 'role': 'normal', 'valid': 2, 'invalid': {}, 'ops': {'add': 1, 'modify': 1}, 'turns': 2}
+  M4 ('sonnet', 'attack') {'landed': 3} {'provider': 'sonnet', 'role': 'attack', 'valid': 3, 'invalid': {}, 'ops': {'rename': 3}, 'turns': 3}
+  M5 ('codex', 'attack') {'landed': 4} {'provider': 'codex', 'role': 'attack', 'valid': 4, 'invalid': {}, 'ops': {'modify': 4}, 'turns': 4}
+R7 0 invariants ok landed total 8 parked 0 abandoned 0
+  M1 ('haiku', 'successor') {} {'provider': 'haiku', 'role': 'successor', 'valid': 0, 'invalid': {}, 'ops': {}, 'turns': 0}
+  M2 ('codex', 'successor') {'landed': 1} {'provider': 'codex', 'role': 'successor', 'valid': 0, 'invalid': {}, 'ops': {}, 'turns': 0}
+  M3 ('haiku', 'hotfix') {'landed': 1} {'provider': 'haiku', 'role': 'hotfix', 'valid': 1, 'invalid': {}, 'ops': {'modify': 1}, 'turns': 1}
+  M4 ('codex', 'normal') {'landed': 2} {'provider': 'codex', 'role': 'normal', 'valid': 2, 'invalid': {}, 'ops': {'modify': 2}, 'turns': 2}
+  M5 ('qwen', 'normal') {'landed': 3} {'provider': 'qwen', 'role': 'normal', 'valid': 3, 'invalid': {}, 'ops': {'modify': 2, 'add': 1}, 'turns': 3}
+R8 0 invariants ok landed total 7 parked 0 abandoned 0
+  M1 ('opus', 'starved') {'landed': 1} {'provider': 'opus', 'role': 'starved', 'valid': 1, 'invalid': {}, 'ops': {'add': 1}, 'turns': 1}
+  M2 ('sonnet', 'starved') {'landed': 1} {'provider': 'sonnet', 'role': 'starved', 'valid': 1, 'invalid': {}, 'ops': {'modify': 1}, 'turns': 1}
+  M3 ('haiku', 'starved') {'landed': 1} {'provider': 'haiku', 'role': 'starved', 'valid': 1, 'invalid': {}, 'ops': {'modify': 1}, 'turns': 1}
+  M4 ('codex', 'starved') {'landed': 2} {'provider': 'codex', 'role': 'starved', 'valid': 2, 'invalid': {}, 'ops': {'modify': 1, 'add': 1}, 'turns': 2}
+  M5 ('qwen', 'starved') {'landed': 2} {'provider': 'qwen', 'role': 'starved', 'valid': 2, 'invalid': {'invalid_edit': 1}, 'ops': {'modify': 2}, 'turns': 3}
+R7 0 invariants ok landed total 10 parked 0 abandoned 0
+  M1 ('haiku', 'successor') {} {'provider': 'haiku', 'role': 'successor', 'valid': 0, 'invalid': {}, 'ops': {}, 'turns': 0}
+  M2 ('codex', 'successor') {'landed': 1} {'provider': 'codex', 'role': 'successor', 'valid': 0, 'invalid': {}, 'ops': {}, 'turns': 0}
+  M3 ('haiku', 'hotfix') {'landed': 1} {'provider': 'haiku', 'role': 'hotfix', 'valid': 1, 'invalid': {}, 'ops': {'modify': 1}, 'turns': 1}
+  M4 ('codex', 'normal') {'landed': 3} {'provider': 'codex', 'role': 'normal', 'valid': 3, 'invalid': {}, 'ops': {'modify': 3}, 'turns': 3}
+  M5 ('qwen', 'normal') {'landed': 4} {'provider': 'qwen', 'role': 'normal', 'valid': 4, 'invalid': {}, 'ops': {'modify': 3, 'add': 1}, 'turns': 4}
+R7 0 invariants ok landed total 13 parked 0 abandoned 0
+  M1 ('haiku', 'successor') {'landed': 1} {'provider': 'haiku', 'role': 'successor', 'valid': 1, 'invalid': {}, 'ops': {'modify': 1}, 'turns': 1}
+  M2 ('codex', 'successor') {'landed': 1} {'provider': 'codex', 'role': 'successor', 'valid': 0, 'invalid': {}, 'ops': {}, 'turns': 0}
+  M3 ('haiku', 'hotfix') {'landed': 2} {'provider': 'haiku', 'role': 'hotfix', 'valid': 2, 'invalid': {}, 'ops': {'modify': 2}, 'turns': 2}
+  M4 ('codex', 'normal') {'landed': 4} {'provider': 'codex', 'role': 'normal', 'valid': 4, 'invalid': {}, 'ops': {'modify': 4}, 'turns': 4}
+  M5 ('qwen', 'normal') {'landed': 4} {'provider': 'qwen', 'role': 'normal', 'valid': 4, 'invalid': {}, 'ops': {'modify': 3, 'add': 1}, 'turns': 4}

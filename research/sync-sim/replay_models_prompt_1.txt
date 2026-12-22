@@ -1,0 +1,90 @@
+Two developers (or coding agents) in the same repository start work at the same moment, each against the same
+starting code. For each pair below, estimate the probability (0-100) that the two changes will interfere once
+both are merged: a textual merge conflict, or a broken build or tests that someone has to fix afterwards.
+You only see subject lines, files touched and function contexts. Be calibrated: about half of these pairs are risky.
+Reply with ONLY a JSON object mapping each pair id to an integer, like {"0": 12, "1": 80}.
+
+Pair 12
+  A: SDK docs about packets and AI models
+     files: depthai_sdk/docs/source/components/camera_component.rst, depthai_sdk/docs/source/components/components.rst, depthai_sdk/docs/source/components/nn_component.rst, depthai_sdk/docs/source/components/stereo_component.rst, depthai_sdk/docs/source/features/ai_models.rst, depthai_sdk/docs/source/features/packets.rst, depthai_sdk/docs/source/getting-started.rst, depthai_sdk/docs/source/includes/footer-short.rst, depthai_sdk/docs/source/includes/install-long.rst, depthai_sdk/docs/source/includes/install-short.rst, depthai_sdk/docs/source/index.rst, depthai_sdk/docs/source/oak-camera.rst
+     functions: Camera Components; NN Component; Stereo Component; For more in-depth informations about the classes and methods, please visit :ref:; Installation; idea how to use it and in which cases it might be useful.; DepthAI SDK; The package was created to make your use of DepthAI easier. It consists of manag; We recommend that you start with the :ref:`Getting started with DepthAI SDK`; OakCamera
+  B: Add example with IMUComponent
+     files: depthai_sdk/examples/imu.py
+     functions: (none shown)
+Pair 13
+  A: Fix keypoints denormalization
+     files: depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_nn.py
+     functions: class XoutNnResults(XoutSeqSync, XoutFrames):
+  B: Added point class, fixed tracklets trailes visualizing
+     files: depthai_sdk/examples/mixed/car_tracking.py, depthai_sdk/examples/mixed/speed_calculation.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_tracker.py, depthai_sdk/src/depthai_sdk/visualize/bbox.py, depthai_sdk/src/depthai_sdk/visualize/objects.py, depthai_sdk/src/depthai_sdk/visualize/visualizer.py
+     functions: with OakCamera(replay='cars-tracking-above-01') as oak:; with OakCamera() as oak:; class XoutTracker(XoutNnResults):; class BoundingBox:; import depthai as dai; class VisTrail(GenericObject):; class Visualizer(VisualizerHelper):
+Pair 14
+  A: Fix a crash with calibration missing on OAK-D-xx boards, use defaults for baseline, mono FOV, focal distance
+     files: depthai_helpers/managers.py
+     functions: class PreviewManager:
+  B: Add sudo to udev rules retrigger in USB rules install instruction
+     files: depthai_helpers/config_manager.py
+     functions: class ConfigManager:
+Pair 15
+  A: Fix max (normal) disparity to 95 (0..95)
+     files: depthai_helpers/config_manager.py, depthai_helpers/managers.py
+     functions: class ConfigManager:; class PreviewDecoder:; class PreviewManager:
+  B: Add -camo / --camera_orientation flag
+     files: depthai_demo.py, depthai_helpers/arg_manager.py, depthai_helpers/config_manager.py, depthai_helpers/managers.py, tests/guided_manual_test.py
+     functions: with dai.Device(pm.p.getOpenVINOVersion(), device_info, usb2Mode=conf.args.usb_s; def _coma_separated(default, cast=str):; def parse_args():; class ConfigManager:; class PipelineManager:; def test_cameras():; def test_other():
+Pair 16
+  A: fix bugs in FPS class
+     files: gen2_demo.py
+     functions: class FPSHandler:
+  B: added spatial option (-d) that displays coordinates of a detected object
+     files: gen2_demo.py
+     functions: class FPSHandler:; class NNetManager:; def create_pipeline(use_camera, use_hq, nn_pipeline=None):; hq = not args.lowquality; nn_manager = NNetManager(; p = create_pipeline(; parser.add_argument('-lq', '--lowquality', action="store_true", help="Low qualit; with dai.Device(p) as device:
+Pair 17
+  A: Change relative paths to absolute ones (PEP8), add colormap argument for stereo postprocessing
+     files: depthai_sdk/examples/stereo.py, depthai_sdk/examples/visualizer.py, depthai_sdk/src/depthai_sdk/__init__.py, depthai_sdk/src/depthai_sdk/args_parser.py, depthai_sdk/src/depthai_sdk/classes/nn_config.py, depthai_sdk/src/depthai_sdk/classes/output_config.py, depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/component.py, depthai_sdk/src/depthai_sdk/components/imu_component.py, depthai_sdk/src/depthai_sdk/components/multi_stage_nn.py, depthai_sdk/src/depthai_sdk/components/nn_component.py, depthai_sdk/src/depthai_sdk/components/pipeline_graph.py
+     functions: with OakCamera(usbSpeed=depthai.UsbSpeed.HIGH) as oak:; with OakCamera() as oak:; import depthai as dai; class Config(Schema):; from marshmallow import Schema, fields; import depthai as dai; from typing import Dict; from typing import Optional; import depthai as dai; class MultiStageNN():; from pathlib import Path; import blobconverter
+  B: fixed camera hanging when usb disconnects
+     files: depthai_sdk/examples/emotion-recognition.py, depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: with OakCamera() as oak:; class OakCamera:
+Pair 18
+  A: bump depthai version to 2.3.0.0
+     files: depthai_demo.py, requirements.txt
+     functions: class PipelineManager:; blobconverter==0.0.8
+  B: styling changes
+     files: depthai_demo.py
+     functions: class FPSHandler:; class NNetManager:; class PipelineManager:; conf.linuxCheckApplyUsbRules(); from depthai_helpers.utils import frame_norm, to_planar, to_tensor_result; from types import SimpleNamespace; import depthai as dai; with dai.Device(dai.OpenVINO.Version.VERSION_2021_3, device_info) as device:
+Pair 19
+  A: Add manual testing script & fix different demo issues
+     files: depthai_demo.py, depthai_helpers/arg_manager.py, depthai_helpers/config_manager.py, depthai_helpers/managers.py, tests/guided_manual_test.py
+     functions: mono_res = conf.getMonoResolution(); with dai.Device(pm.p.getOpenVINOVersion(), device_info, usb2Mode=conf.args.usb_s; def parse_args():; class ConfigManager:; class MouseClickTracker:; class NNetManager:; class PipelineManager:; class PreviewDecoder:; class PreviewManager:
+  B: updated code to use version 2.9.0.0
+     files: depthai_helpers/managers.py
+     functions: class PipelineManager:
+Pair 20
+  A: Revert "Set colormap to STEREO_TURBO by default"
+     files: depthai_sdk/src/depthai_sdk/components/stereo_component.py
+     functions: class StereoComponent(Component):
+  B: Added some checks, updated image reader so it changes FPS
+     files: depthai_sdk/examples/replay/counter.py, depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/nn_component.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py, depthai_sdk/src/depthai_sdk/readers/image_reader.py, depthai_sdk/src/depthai_sdk/replay.py
+     functions: class CameraComponent(Component):; class NNComponent(Component):; class StereoComponent(Component):; class ImageReader(AbstractReader):; class Replay:
+Pair 21
+  A: Update depthai lib: flip RGB view on OAK-1
+     files: requirements.txt
+     functions: pyyaml==5.3.1
+  B: Add bug report template
+     files: .github/ISSUE_TEMPLATE/bug_report.md
+     functions: (none shown)
+Pair 22
+  A: Use lambda functions table to handle key presses
+     files: depthai_demo.py
+     functions: class DepthAI:
+  B: Add check between install and required depthai versions
+     files: depthai_demo.py, depthai_helpers/arg_manager.py
+     functions: print('Using depthai module from: ', depthai.__file__); except ImportError:
+Pair 23
+  A: Address issue when self.encoder was used in condition before it was set
+     files: depthai_sdk/src/depthai_sdk/components/camera_component.py
+     functions: class CameraComponent(Component):
+  B: Refactored some xouts so package returns the package() itself, and xout_seq_sync puts packet into queue (reduce complexity)
+     files: depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_nn.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_seq_sync.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_tracker.py
+     functions: class XoutNnResults(XoutSeqSync, XoutFrames):; class XoutSpatialBbMappings(XoutSeqSync, XoutFrames):; class XoutSeqSync(XoutBase, SequenceNumSync):; class XoutTracker(XoutNnResults):

@@ -1,0 +1,90 @@
+Two developers (or coding agents) in the same repository start work at the same moment, each against the same
+starting code. For each pair below, estimate the probability (0-100) that the two changes will interfere once
+both are merged: a textual merge conflict, or a broken build or tests that someone has to fix afterwards.
+You only see subject lines, files touched and function contexts. Be calibrated: about half of these pairs are risky.
+Reply with ONLY a JSON object mapping each pair id to an integer, like {"0": 12, "1": 80}.
+
+Pair 36
+  A: change TurboJPEG handling
+     files: depthai_sdk/src/depthai_sdk/previews.py
+     functions: class PreviewDecoder:; except:; try:
+  B: Disable stereo runtime mode switch since it allocates resources for worst case
+     files: depthai_sdk/src/depthai_sdk/managers/pipeline_manager.py
+     functions: class PipelineManager:
+Pair 37
+  A: Draw the inner box taken for average depth based on 'padding_factor'
+     files: depthai.py
+     functions: def nn_to_depth_coord(x, y):; def show_mobilenet_ssd(entries_prev, frame, is_depth=0):
+  B: update libs
+     files: depthai.py
+     functions: def show_mobilenet_ssd(entries_prev, frame, is_depth=0):
+Pair 38
+  A: Fix writers so RecordAction works
+     files: depthai_sdk/src/depthai_sdk/recorders/video_writers/base_writer.py, depthai_sdk/src/depthai_sdk/recorders/video_writers/video_writer.py
+     functions: class BaseWriter(ABC):; from abc import ABC; class VideoWriter(BaseWriter):
+  B: Fix getClosestVideoSize for encoder input
+     files: depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/camera_helper.py
+     functions: class CameraComponent(Component):; def getClosestVideoSize(width: int, height: int, videoEncoder: bool=False) -> Tu
+Pair 39
+  A: refactored ros integration so it can be used for ros streaming. MCAP recording works
+     files: depthai_sdk/MANIFEST.in, depthai_sdk/examples/recording/mcap-record.py, depthai_sdk/setup.py, depthai_sdk/src/depthai_sdk/components/nn_component.py, depthai_sdk/src/depthai_sdk/integrations/roboflow.py, depthai_sdk/src/depthai_sdk/integrations/ros/depthai2ros.py, depthai_sdk/src/depthai_sdk/integrations/ros/ros_base.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout_base.py, depthai_sdk/src/depthai_sdk/recorders/abstract_recorder.py, depthai_sdk/src/depthai_sdk/recorders/mcap_recorder.py
+     functions: recursive-include src/depthai_sdk/components *.py; with OakCamera() as oak:; setup(; class NNComponent(Component):; from depthai_sdk.components.component import Component; class XoutDepth(XoutFrames, XoutClickable):; class XoutDisparity(XoutFrames, XoutClickable):; class XoutFrames(XoutBase):; class XoutH26x(XoutFrames):; class XoutIMU(XoutBase):; class XoutMjpeg(XoutFrames):; class XoutBase(ABC):
+  B: [WIP] Multi stage NN pipeline for custom nets
+     files: depthai_sdk/src/depthai_sdk/components/multi_stage_nn.py, depthai_sdk/src/depthai_sdk/components/nn_component.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout.py
+     functions: class MultiStageNN:; class NNComponent(Component):; class XoutTwoStage(XoutNnResults):
+Pair 40
+  A: Updated handlers
+     files: depthai_sdk/src/depthai_sdk/nn_models/person-reidentification-retail-0288/handler.py, depthai_sdk/src/depthai_sdk/nn_models/sbd_mask_classification_224x224/handler.py
+     functions: import depthai as dai; import depthai as dai
+  B: Change Sentry DSN
+     files: depthai_sdk/src/depthai_sdk/utils.py
+     functions: def _create_config() -> None:
+Pair 41
+  A: Use preview output without encoding for Pi and remove host-side scaling
+     files: depthai_demo.py, depthai_helpers/config_manager.py, depthai_sdk/src/depthai_sdk/managers/nnet_manager.py, depthai_sdk/src/depthai_sdk/managers/pipeline_manager.py, depthai_sdk/src/depthai_sdk/managers/preview_manager.py, depthai_sdk/src/depthai_sdk/previews.py
+     functions: class Demo:; class ConfigManager:; class NNetManager:; class PipelineManager:; class PreviewManager:; class PreviewDecoder:
+  B: Disable stereo runtime mode switch since it allocates resources for worst case
+     files: depthai_sdk/src/depthai_sdk/managers/pipeline_manager.py
+     functions: class PipelineManager:
+Pair 42
+  A: show left and right captured frames in a single window
+     files: calibrate.py
+     functions: class Main:
+  B: Added initial Windows example
+     files: depthai.py
+     functions: except:; if not depthai.init_device(cmd_file, args['device_id']):; if platform.system() == 'Linux':; stream_names = [stream if isinstance(stream, str) else stream['name'] for stream
+Pair 43
+  A: fix fps counting
+     files: gen2_demo.py
+     functions: class FPSHandler:; class NNetManager:; def create_pipeline(use_camera, use_hq, nn_pipeline=None):; parser.add_argument('-cnn-size', '--cnn-input-size', default=None, help="Neural; with dai.Device(p) as device:
+  B: Do not print error if optional dependencies failed to install
+     files: install_requirements.py
+     functions: except subprocess.CalledProcessError as ex:; try:
+Pair 44
+  A: Added a comment for the name argument
+     files: depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: class OakCamera:
+  B: Add naming for encoded outputs
+     files: depthai_sdk/src/depthai_sdk/components/camera_component.py
+     functions: class CameraComponent(Component):
+Pair 45
+  A: WIP: Windows installer signing
+     files: .github/CODEOWNERS, .github/workflows/launcher.yml
+     functions: jobs:
+  B: Add demo GIF showing GUI usage
+     files: README.md
+     functions: This repo contains demo application, which can load different networks, create p
+Pair 46
+  A: Add decoding to NNComponent's docs
+     files: depthai_sdk/docs/source/components/nn_component.rst
+     functions: Component outputs; Reference
+  B: depthai-sdk rollback pyqt5 will not instlal for arm64 is_pi renamed to is_arm
+     files: requirements.txt
+     functions: opencv-contrib-python==4.4.0.46 ; platform_machine == "armv6l" or platform_machi
+Pair 47
+  A: make bilateral filter disabled by default
+     files: depthai_helpers/arg_manager.py
+     functions: def parse_args():
+  B: Fix a crash with calibration missing on OAK-D-xx boards, use defaults for baseline, mono FOV, focal distance
+     files: depthai_helpers/managers.py
+     functions: class PreviewManager:

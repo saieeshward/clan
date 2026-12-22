@@ -1,0 +1,35 @@
+You will receive 1 independent tasks. Treat each as its own conversation with no knowledge of the others.
+For each task give the single JSON edit object it asks for. Reply with ONLY one JSON object mapping the task
+id (a string) to that task's edit object, e.g. {"0": {"op": "modify", ...}, "1": {...}}.
+
+===== TASK 0 =====
+Work on the codebase as a developer would. Make a small, sensible change.
+
+Your task: Work on the code around c.f2, d.f3, e.f4.
+
+You are one of several developer agents editing the same codebase at the same time. The code is a set of functions;
+each has a name and the list of other functions it calls. The part of your own copy that matters for your task:
+
+  a.f5: calls ['d.f3']
+  b.f11: calls ['d.f8', 'e.f4']
+  b.f16: calls ['a.f5', 'd.f3']
+  b.f6: calls ['e.f4']
+  c.f12: calls ['c.f2', 'e.f9']
+  c.f13: calls ['c.f2', 'd.f3', 'e.f4']
+  c.f2: calls []
+  d.f3: calls ['c.f2', 'e.f4']
+  d.f8: calls ['c.f2', 'c.f7']
+  e.f4: calls ['d.f3']
+  f13: calls ['d.f3']
+
+What happened recently:
+Your last edit: landed. You have made 3 edits so far.
+M4 landed an edit of d.f3
+M2 landed an edit of c.f13
+M3 landed an edit of e.f4
+
+Pick ONE edit and reply with a single JSON object and nothing else. The three forms are:
+  {"op": "modify", "unit": "<existing function>", "calls": ["<existing functions it should call>"]}
+  {"op": "add", "unit": "<NEW function name>", "calls": ["<existing functions it calls>"]}
+  {"op": "rename", "old": "<existing function>", "new": "<NEW name>"}
+Only use names that appear above (or a new name for add/rename). Make a small, sensible change.

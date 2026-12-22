@@ -1,0 +1,90 @@
+Two developers (or coding agents) in the same repository start work at the same moment, each against the same
+starting code. For each pair below, estimate the probability (0-100) that the two changes will interfere once
+both are merged: a textual merge conflict, or a broken build or tests that someone has to fix afterwards.
+You only see subject lines, files touched and function contexts. Be calibrated: about half of these pairs are risky.
+Reply with ONLY a JSON object mapping each pair id to an integer, like {"0": 12, "1": 80}.
+
+Pair 48
+  A: Saving changes
+     files: calibrate.py
+     functions: class Main:; def parse_args():
+  B: Updated readthedocs.yaml, as they decided to deprecate some functions yet again for absolutely no good reason
+     files: depthai_sdk/docs/.readthedocs.yaml
+     functions: python:; version: 2
+Pair 49
+  A: Install numpy version based on python version
+     files: depthai_sdk/requirements.txt
+     functions: (none shown)
+  B: Update to latest depthai: 2.13.3.0
+     files: requirements.txt
+     functions: pyqt5==5.14.2 ; platform_machine != "armv6l" and platform_machine != "armv7l"
+Pair 50
+  A: Update to latest depthai: 2.13.3.0
+     files: requirements.txt
+     functions: pyqt5==5.14.2 ; platform_machine != "armv6l" and platform_machine != "armv7l"
+  B: use better requirements' specification for PyQt5
+     files: requirements.txt
+     functions: opencv-contrib-python==4.4.0.46 ; platform_machine == "armv6l" or platform_machi
+Pair 51
+  A: Fix typo in annotation that caused error on Python <= 3.7 and fix matplotlib requirement for Python <=3.7
+     files: depthai_sdk/requirements.txt, depthai_sdk/src/depthai_sdk/visualize/objects.py
+     functions: Qt.py>=1.3.0; class VisDetections(GenericObject):
+  B: fixed camera hanging when usb disconnects
+     files: depthai_sdk/examples/emotion-recognition.py, depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: with OakCamera() as oak:; class OakCamera:
+Pair 52
+  A: Add custom wheel for armv6 (pi zero)
+     files: .gitignore, install_requirements.py, requirements.txt
+     functions: log_system_information.json; import sys; pip_install = pip_call + ["install"]; subprocess.check_call([*pip_install, "-r", "requirements.txt"]); pyyaml==5.3.1
+  B: changed autstart for 1097
+     files: .gitignore, autostart/startupdemo
+     functions: log_system_information.json; cd /home/pi/Desktop/depthai
+Pair 53
+  A: getCameraName() works now for disparity/depth too
+     files: depthai_demo.py
+     functions: class DepthAI:
+  B: Unify landmark decoding for both models
+     files: depthai_helpers/landmarks_recognition_handler.py
+     functions: def decode_landmarks_recognition(nnet_packet, **kwargs):
+Pair 54
+  A: Update examples
+     files: depthai_sdk/examples/CameraComponent/cam_ffc.py, depthai_sdk/examples/CameraComponent/mono_400p.py, depthai_sdk/examples/mixed/counter.py, depthai_sdk/examples/replay/replay.py, depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py, depthai_sdk/src/depthai_sdk/oak_camera.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout.py, depthai_sdk/src/depthai_sdk/replay.py
+     functions: with OakCamera() as oak:; with OakCamera(replay='people-images-01') as oak:; class CameraComponent(Component):; class StereoComponent(Component):; class OakCamera:; from depthai_sdk.classes.packets import (; class Replay:; class ReplayStream:
+  B: add get_name and get_labels methods
+     files: depthai_sdk/src/depthai_sdk/components/nn_component.py
+     functions: class NNComponent(Component):
+Pair 55
+  A: Add recording option.
+     files: depthai_sdk/src/depthai_sdk/classes/output_config.py
+     functions: class OutputConfig(BaseConfig):; class RecordConfig(BaseConfig):; class VisualizeConfig:
+  B: Updated index docs
+     files: depthai_sdk/MANIFEST.in, depthai_sdk/docs/source/components/nn_component.rst, depthai_sdk/docs/source/examples/rgb_mobilenet.py, depthai_sdk/docs/source/features/packets.rst, depthai_sdk/docs/source/includes/install-long.rst, depthai_sdk/docs/source/index.rst, depthai_sdk/examples/encode.py, depthai_sdk/examples/stereo.py, depthai_sdk/src/depthai_sdk/classes/__init__.py, depthai_sdk/src/depthai_sdk/components/__init__.py, depthai_sdk/src/depthai_sdk/managers/pipeline_manager.py
+     functions: include src/depthai_sdk/readers/*.py; Usage; from depthai_sdk import OakCamera; Example; Installation; debugging features, handles :ref:`AI model <AI models>` sourcing and decoding, d; ease of use when developing apps for OAK devices**.; from depthai_sdk import OakCamera, RecordType; with OakCamera() as oak:; from depthai_sdk import OakCamera; with OakCamera() as oak:; from .nn_results import *
+Pair 56
+  A: Enable device flag allowing to list all devices and select a specific one
+     files: depthai_helpers/arg_manager.py, depthai_helpers/config_manager.py
+     functions: def parse_args():; class ConfigManager:
+  B: Install different opencv version for arm devices
+     files: requirements.txt
+     functions: argcomplete==1.12.1
+Pair 57
+  A: Fix mouse tracker on disparity stream over PoE
+     files: depthai_helpers/managers.py
+     functions: class MouseClickTracker:; class PreviewDecoder:; class PreviewManager:
+  B: Update requirements.txt
+     files: requirements.txt
+     functions: blobconverter==1.0.0
+Pair 58
+  A: Update depthai to 2.15.4.0
+     files: requirements.txt
+     functions: pyqt5>5,<5.15.6 ; platform_machine != "armv6l" and platform_machine != "armv7l"
+  B: Updated app arguments
+     files: README.md, depthai_demo.py, depthai_helpers/arg_manager.py
+     functions: optional arguments:; usage: depthai_demo.py [-h] [-cam {left,right,color}] [-vid VIDEO] [-dd] [-dnn]; class OverheatError(RuntimeError):; from depthai_helpers.app_manager import App; from depthai_helpers.supervisor import Supervisor; if __name__ == "__main__":; def parseArgs():
+Pair 59
+  A: Update requirements for raspberry
+     files: requirements.txt
+     functions: numpy==1.19.4
+  B: Update depthai python lib
+     files: requirements.txt
+     functions: pyyaml==5.3.1

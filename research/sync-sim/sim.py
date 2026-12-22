@@ -615,6 +615,9 @@ class Machine:
         """Ask the model what to edit; its measured latency is charged as work time. An unusable reply is an idle turn."""
         self.brain_step = getattr(self, 'brain_step', 0) + 1
         intent, delay = self.w.brain.decide(self.id, view, self.brain_step)
+        if delay is None:                                # answer not available yet (mod-routed collect pass): wait, same step
+            self.brain_step -= 1
+            delay = 3.0
         self.working = True
         self.w.at(delay, self.finish_work if intent else self.idle_done, *((intent, view) if intent else ()))
 

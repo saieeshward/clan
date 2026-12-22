@@ -1,0 +1,27 @@
+/Users/saieeshwar/Projects/DevTools/Developer/flutter: 2000 pairs, skipped {'B_needs_intermediates': 480, 'same_author': 1082, 'empty_or_huge': 78}
+
+== truth: textual conflict: 0/2000 pairs (0.0%)
+  file overlap (plain claims)                {'blocked': 23, 'tp': 0, 'fp': 23, 'fn': 0, 'precision': 0.0, 'recall': 0.0}
+  function overlap (typed-ish)               {'blocked': 21, 'tp': 0, 'fp': 21, 'fn': 0, 'precision': 0.0, 'recall': 0.0}
+  same directory (coarse)                    {'blocked': 151, 'tp': 0, 'fp': 151, 'fn': 0, 'precision': 0.0, 'recall': 0.0}
+  history co-change >=3                      {'blocked': 15, 'tp': 0, 'fp': 15, 'fn': 0, 'precision': 0.0, 'recall': 0.0}
+  history co-change >=1                      {'blocked': 40, 'tp': 0, 'fp': 40, 'fn': 0, 'precision': 0.0, 'recall': 0.0}
+  file overlap OR co-change>=3 (hybrid)      {'blocked': 30, 'tp': 0, 'fp': 30, 'fn': 0, 'precision': 0.0, 'recall': 0.0}
+  func overlap OR co-change>=3 (hybrid)      {'blocked': 28, 'tp': 0, 'fp': 28, 'fn': 0, 'precision': 0.0, 'recall': 0.0}
+  AUROC  co_score None  file_overlap None
+  AUROC  shuffled co_score (control) None
+
+== truth: fix-up follows (noisy proxy): 6/2000 pairs (0.3%)
+  file overlap (plain claims)                {'blocked': 23, 'tp': 6, 'fp': 17, 'fn': 0, 'precision': 0.261, 'recall': 1.0}
+  function overlap (typed-ish)               {'blocked': 21, 'tp': 6, 'fp': 15, 'fn': 0, 'precision': 0.286, 'recall': 1.0}
+  same directory (coarse)                    {'blocked': 151, 'tp': 6, 'fp': 145, 'fn': 0, 'precision': 0.04, 'recall': 1.0}
+  history co-change >=3                      {'blocked': 15, 'tp': 2, 'fp': 13, 'fn': 4, 'precision': 0.133, 'recall': 0.333}
+  history co-change >=1                      {'blocked': 40, 'tp': 2, 'fp': 38, 'fn': 4, 'precision': 0.05, 'recall': 0.333}
+  file overlap OR co-change>=3 (hybrid)      {'blocked': 30, 'tp': 6, 'fp': 24, 'fn': 0, 'precision': 0.2, 'recall': 1.0}
+  func overlap OR co-change>=3 (hybrid)      {'blocked': 28, 'tp': 6, 'fp': 22, 'fn': 0, 'precision': 0.214, 'recall': 1.0}
+  AUROC  co_score 0.66  file_overlap 0.996
+  AUROC  shuffled co_score (control) 0.49
+
+== pairs with no shared file: 1977; of those, textual conflict 0, fix-up 0
+  textual: AUROC co_score None  base rate 0.0  rate when co>=3 0.0 (n=7)
+  fixup: AUROC co_score None  base rate 0.0  rate when co>=3 0.0 (n=7)

@@ -18,7 +18,10 @@ LINEUPS = {
     'all_attack': {'M1': 'qwen:attack', 'M2': 'haiku', 'M3': 'sonnet:attack', 'M4': 'codex', 'M5': 'opus'},
     'attack': {'M1': 'qwen', 'M2': 'haiku', 'M3': 'codex', 'M4': 'haiku:attack', 'M5': 'qwen:attack'},
 }
-RATE = {'qwen': 0.08, 'haiku': 0.06, 'sonnet': 0.05, 'codex': 0.03, 'opus': 0.03}       # decisions per second when idle; slower models decide less
+LINEUPS['every_a'] = {'M1': 'gemini', 'M2': 'haiku', 'M3': 'sonnet', 'M4': 'codex', 'M5': 'opus'}
+LINEUPS['every_b'] = {'M1': 'gemini', 'M2': 'qwen', 'M3': 'codex', 'M4': 'haiku', 'M5': 'sonnet'}
+LINEUPS['every_attack'] = {'M1': 'gemini:attack', 'M2': 'haiku', 'M3': 'codex:attack', 'M4': 'qwen', 'M5': 'opus'}
+RATE = {'gemini': 0.05, 'qwen': 0.08, 'haiku': 0.06, 'sonnet': 0.05, 'codex': 0.03, 'opus': 0.03}       # decisions per second when idle; slower models decide less
 
 
 def setup(seed, lineup, live):

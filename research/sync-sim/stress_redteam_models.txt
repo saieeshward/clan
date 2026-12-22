@@ -1,0 +1,4 @@
+helper_collision_5way: 8/8 seeds pass
+rename_away_and_back: 8/8 seeds pass
+hostile_names: 8/8 seeds pass
+rename_hot_function_barrage: 8/8 seeds pass

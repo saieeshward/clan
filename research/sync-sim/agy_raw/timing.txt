@@ -1,0 +1,5 @@
+batch 0 done in 39s
+batch 1 done in 24s
+batch 2 done in 21s
+batch 3 done in 15s
+batch 4 done in 21s

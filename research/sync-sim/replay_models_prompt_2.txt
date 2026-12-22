@@ -1,0 +1,90 @@
+Two developers (or coding agents) in the same repository start work at the same moment, each against the same
+starting code. For each pair below, estimate the probability (0-100) that the two changes will interfere once
+both are merged: a textual merge conflict, or a broken build or tests that someone has to fix afterwards.
+You only see subject lines, files touched and function contexts. Be calibrated: about half of these pairs are risky.
+Reply with ONLY a JSON object mapping each pair id to an integer, like {"0": 12, "1": 80}.
+
+Pair 24
+  A: Added Rosbag/db3 recording support for color/mono/disparity/depth/imu/mjpeg compressed msgs
+     files: depthai_sdk/examples/recording/rosbag_recording.py, depthai_sdk/src/depthai_sdk/integrations/ros/depthai2ros.py, depthai_sdk/src/depthai_sdk/integrations/ros/imu_interpolation.py, depthai_sdk/src/depthai_sdk/integrations/ros/ros_base.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout_base.py, depthai_sdk/src/depthai_sdk/record.py, depthai_sdk/src/depthai_sdk/recorders/mcap_recorder.py, depthai_sdk/src/depthai_sdk/recorders/rosbag_recorder.py
+     functions: class DepthAi2Ros1:; from tf.msg import tfMessage; tf; class RosBase:; from depthai_sdk.integrations.ros.depthai2ros import Bridge; class XoutBase(ABC):; class Record(XoutSeqSync):; class RecordType(IntEnum):; class McapRecorder(Recorder, RosBase):; This is a helper class that let's you save depth frames into rosbag (.bag), whic; bool is_recommended # Is this stream recommended by RealSense SDK; class RosbagRecorder(Recorder):
+  B: remove name_mapping in record.py
+     files: depthai_sdk/src/depthai_sdk/record.py
+     functions: class Record(XoutSeqSync):
+Pair 25
+  A: Add more stereo colorization options
+     files: depthai_sdk/examples/stereo.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout.py, depthai_sdk/src/depthai_sdk/visualize/configs.py
+     functions: from depthai_sdk import OakCamera; with OakCamera(usbSpeed=depthai.UsbSpeed.HIGH) as oak:; class StereoComponent(Component):; from .parser import parse_cam_socket, parse_median_filter; class XoutDepth(XoutFrames, XoutClickable):; class XoutDisparity(XoutFrames, XoutClickable):; from ..classes.packets import (; class BboxStyle(IntEnum):
+  B: added oak.sync option
+     files: depthai_sdk/examples/sync_multiple_outputs.py, depthai_sdk/src/depthai_sdk/classes/output_config.py, depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: class RecordConfig(BaseConfig):; class OakCamera:
+Pair 26
+  A: Fix 2 stage NN
+     files: depthai_helpers/config_manager.py
+     functions: class BlobManager:
+  B: removed pcl for rpi
+     files: depthai_demo.py, requirements.txt
+     functions: class DepthAI:; from depthai_helpers.arg_manager import CliArgs; import depthai; import sys; argcomplete==1.12.0
+Pair 27
+  A: Refactor imports (sort and delete redundant), minor fixes and improvements
+     files: depthai_sdk/examples/CameraComponent/camera_preview.py, depthai_sdk/examples/NNComponent/emotion-recognition.py, depthai_sdk/examples/NNComponent/face_detection_color.py, depthai_sdk/examples/NNComponent/face_detection_left.py, depthai_sdk/examples/mixed/car_tracking.py, depthai_sdk/examples/recording/encoder_preview.py, depthai_sdk/examples/visualizer/visualizer_callback.py, depthai_sdk/src/depthai_sdk/__init__.py, depthai_sdk/src/depthai_sdk/args_parser.py, depthai_sdk/src/depthai_sdk/classes/output_config.py, depthai_sdk/src/depthai_sdk/components/multi_stage_nn.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py
+     functions: with OakCamera() as oak:; with OakCamera() as oak:; with OakCamera() as oak:; with OakCamera() as oak:; with OakCamera(replay='cars-tracking-above-01') as oak:; from depthai_sdk import OakCamera, FramePacket; import cv2; with OakCamera() as oak:; from depthai_sdk.oak_outputs.fps import FPS; from depthai_sdk.visualize import *; _openvinoVersions = [v.replace("VERSION_", "") for v in vars(dai.OpenVINO.Versio; class ArgsParser():
+  B: fixed encoder preview example
+     files: depthai_sdk/examples/recording/encoder_preview.py
+     functions: from depthai_sdk import OakCamera, FramePacket; from pathlib import Path; with OakCamera() as oak:
+Pair 28
+  A: Fix error when using tracking mode, add parameter that defines maximum trait length
+     files: depthai_sdk/src/depthai_sdk/oak_outputs/xout.py, depthai_sdk/src/depthai_sdk/visualize/configs.py, depthai_sdk/src/depthai_sdk/visualize/objects.py, depthai_sdk/src/depthai_sdk/visualize/visualizer.py
+     functions: class XoutFrames(XoutBase):; class XoutIMU(XoutBase):; class XoutNnResults(XoutSeqSync, XoutFrames):; class TrackingConfig:; class VisTrail(GenericObject):; class Visualizer(VisualizerHelper):
+  B: updated spatials output for NN so it uses ImgSpatialDetection instead of bounding box mapping output from the node
+     files: depthai_sdk/src/depthai_sdk/classes/packets.py, depthai_sdk/src/depthai_sdk/components/nn_component.py, depthai_sdk/src/depthai_sdk/oak_camera.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout.py, depthai_sdk/src/depthai_sdk/visualize/visualizer_helper.py
+     functions: class SpatialBbMappingPacket(FramePacket):; class NNComponent(Component):; class OakCamera:; class XoutDepth(XoutFrames, XoutClickable):; class XoutNnResults(XoutSeqSync, XoutFrames):; def draw_mappings(packet: SpatialBbMappingPacket):
+Pair 29
+  A: Fixed recurse and added a check that the repo is clean and force clean on prompt
+     files: launcher/launcher.py
+     functions: class Worker(QtCore.QThread):
+  B: Remove also no longer used `encResolution` vars
+     files: depthai_sdk/src/depthai_sdk/managers/pipeline_manager.py
+     functions: class PipelineManager:
+Pair 30
+  A: Return existing CameraComponent when same socket is specified
+     files: depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: class OakCamera:; from depthai_sdk.components.nn_component import NNComponent
+  B: Improve the API for starting all cameras and add an example for recording
+     files: depthai_sdk/examples/recording/record_all.py, depthai_sdk/src/depthai_sdk/args_parser.py, depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/camera_helper.py, depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: class ArgsParser:; class CameraComponent(Component):; def getClosesResolution(sensor: dai.CameraFeatures,; def getClosestIspScale(camResolution: Tuple[int, int],; def getResize(size: Tuple[int, int],; class OakCamera:
+Pair 31
+  A: depthai_demo.py/calibrate.py: remove deprecated options, `-brd` should be used instead. Set defaults (baseline, FOV, LR order) for BW1098OBC / OAK-D
+     files: calibrate.py, depthai_helpers/arg_manager.py
+     functions: def parse_args():; class CliArgs:
+  B: Allow user to increase window size with mouse drag
+     files: depthai_demo.py
+     functions: class DepthAI:
+Pair 32
+  A: Fix stereo recording using oak.visualize()
+     files: depthai_sdk/src/depthai_sdk/classes/output_config.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout.py
+     functions: class SyncConfig(BaseConfig, SequenceNumSync):; from abc import abstractmethod; from depthai_sdk import FramePacket; from depthai_sdk.record import Record; import depthai as dai; class XoutFrames(XoutBase):
+  B: Update `depthai` to `2.19.0.0`
+     files: requirements.txt
+     functions: pyqt5>5,<5.15.6 ; platform_machine != "armv6l" and platform_machine != "armv7l"
+Pair 33
+  A: Don't install open3d for armv6
+     files: requirements-optional.txt
+     functions: (none shown)
+  B: refactor demo code to extract managers to a separate file
+     files: depthai_demo.py, depthai_helpers/managers.py
+     functions: class FPSHandler:; class PipelineManager:; def print_sys_info(info):; disp_multiplier = 255 / conf.maxDisparity; from pathlib import Path; import depthai as dai; mono_res = conf.getMonoResolution(); nn_manager = NNetManager(; with dai.Device(pm.p.getOpenVINOVersion(), device_info, usb2Mode=conf.args.usb_s
+Pair 34
+  A: added oak.sync option
+     files: depthai_sdk/examples/sync_multiple_outputs.py, depthai_sdk/src/depthai_sdk/classes/output_config.py, depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: class RecordConfig(BaseConfig):; class OakCamera:
+  B: Fix typo in annotation that caused error on Python <= 3.7 and fix matplotlib requirement for Python <=3.7
+     files: depthai_sdk/requirements.txt, depthai_sdk/src/depthai_sdk/visualize/objects.py
+     functions: Qt.py>=1.3.0; class VisDetections(GenericObject):
+Pair 35
+  A: Improve formatting, add logger (replaced all prints)
+     files: depthai_sdk/MANIFEST.in, depthai_sdk/src/depthai_sdk/__init__.py, depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/nn_component.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py, depthai_sdk/src/depthai_sdk/integrations/roboflow.py, depthai_sdk/src/depthai_sdk/integrations/ros/ros2_streaming.py, depthai_sdk/src/depthai_sdk/logger.py, depthai_sdk/src/depthai_sdk/oak_camera.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_depth.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_disparity.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_tracker.py
+     functions: include src/depthai_sdk/visualize/*.py; from depthai_sdk.classes.enum import ResizeMode; from depthai_sdk.oak_device import OakDevice; from depthai_sdk.previews import *; from depthai_sdk.utils import *; class CameraComponent(Component):; from depthai_sdk.components.parser import parse_resolution, parse_encode, parse_; from depthai_sdk.oak_outputs.xout.xout_mjpeg import XoutMjpeg; from depthai_sdk.replay import Replay; class NNComponent(Component):; import json; class StereoComponent(Component):
+  B: Added pointcloud support
+     files: depthai_sdk/src/depthai_sdk/classes/packets.py, depthai_sdk/src/depthai_sdk/components/pointcloud_component.py, depthai_sdk/src/depthai_sdk/components/pointcloud_helper.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py, depthai_sdk/src/depthai_sdk/oak_camera.py, depthai_sdk/src/depthai_sdk/oak_outputs/xout/xout_pointcloud.py
+     functions: class FramePacket:; class StereoComponent(Component):; class OakCamera:; from depthai_sdk.components.stereo_component import StereoComponent

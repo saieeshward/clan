@@ -1,0 +1,90 @@
+Two developers (or coding agents) in the same repository start work at the same moment, each against the same
+starting code. For each pair below, estimate the probability (0-100) that the two changes will interfere once
+both are merged: a textual merge conflict, or a broken build or tests that someone has to fix afterwards.
+You only see subject lines, files touched and function contexts. Be calibrated: about half of these pairs are risky.
+Reply with ONLY a JSON object mapping each pair id to an integer, like {"0": 12, "1": 80}.
+
+Pair 0
+  A: Fixed rgb measured translation (#656)
+     files: calibrate.py, resources/boards/BW1092.json
+     functions: class Main:
+  B: SDK tutorial
+     files: depthai_sdk/docs/sdkTutorial/.buildinfo, depthai_sdk/docs/sdkTutorial/_sources/api.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/blob_nnet_manager.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/blob_projects.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/encoding_manager.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/footer-short.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/index.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/install.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/modules-list.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/pipeline_manager.rst.txt, depthai_sdk/docs/sdkTutorial/_sources/preview_manager.rst.txt, depthai_sdk/docs/sdkTutorial/_static/basic.css
+     functions: (none shown)
+Pair 1
+  A: fixed img reader (same size for all imgs), docs, examples
+     files: depthai_sdk/MANIFEST.in, depthai_sdk/docs/source/components/camera_component.rst, depthai_sdk/docs/source/components/imu_component.rst, depthai_sdk/docs/source/components/nn_component.rst, depthai_sdk/docs/source/components/stereo_component.rst, depthai_sdk/docs/source/features/ai_models.rst, depthai_sdk/docs/source/features/components.rst, depthai_sdk/docs/source/features/packets.rst, depthai_sdk/docs/source/features/recording.rst, depthai_sdk/docs/source/features/replaying.rst, depthai_sdk/docs/source/features/visualizer.rst, depthai_sdk/docs/source/getting-started.rst
+     functions: recursive-include src/depthai_sdk/nn_models config.json; recursive-include src/depthai_sdk/recorders *.py; Reference; Reference; Reference; Reference; StereoComponent; Usage; Both of the models above are supported by this SDK, so they will be downloaded a; and linking. This improves ease of use when developing OAK aplications.; IMUPacket; stream and mono streams. You can open the rosbag with the [RealSense Viewer](htt
+  B: Add support for multiple lined text
+     files: depthai_sdk/src/depthai_sdk/visualize/objects.py
+     functions: class VisDetections(GenericObject):; class VisText(GenericObject):
+Pair 2
+  A: Fix issue when specified colormap was ignored
+     files: depthai_sdk/src/depthai_sdk/oak_outputs/xout.py
+     functions: class XoutDepth(XoutFrames, XoutClickable):
+  B: Added support for oak-ffc cameras
+     files: depthai_sdk/examples/CameraComponent/cam_ffc.py, depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/parser.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py
+     functions: class CameraComponent(Component):; from depthai_sdk.components.component import Component; def parse_bool(value: str) -> bool:; class StereoComponent(Component):
+Pair 3
+  A: Fix full FOV option for mono outputs
+     files: depthai_demo.py, depthai_helpers/managers.py
+     functions: with dai.Device(pm.p.getOpenVINOVersion(), device_info, usb2Mode=conf.args.usb_s; class NNetManager:
+  B: Fix FPS calculation on host
+     files: depthai_helpers/managers.py
+     functions: class FPSHandler:
+Pair 4
+  A: Update depthai to current `depthai-python` `develop`
+     files: requirements.txt
+     functions: argcomplete==1.12.1
+  B: add initial gui project
+     files: depthai_demo.py, gui/.gitignore, gui/README.md, gui/depthai_demo.pyproject, gui/main.py, gui/view.qml, requirements.txt
+     functions: from depthai_sdk.managers import NNetManager, PreviewManager, PipelineManager, E; depthai==2.10.0.0.dev+7a0749a61597c086c5fd6e579618ae33accec8df
+Pair 5
+  A: updated links translation
+     files: resources/boards/AR0234DEV.json
+     functions: (none shown)
+  B: Always show disparity
+     files: depthai_helpers/config_manager.py
+     functions: class ConfigManager:
+Pair 6
+  A: Print a note on OAK-D Pro devices to enable the IR
+     files: depthai_demo.py
+     functions: class Demo:
+  B: remove --use-deprecated call
+     files: install_requirements.py
+     functions: pip_install = pip_call + ["install", "-U"]
+Pair 7
+  A: Fix `-enc color -rgbr 3040`, use `video` output resolution, not camera's, was crashing with: `RuntimeError: , LRT: 'VideoEncoder(9) - VideoEncoder out of resources.'`
+     files: depthai_helpers/managers.py
+     functions: class EncodingManager:
+  B: Fix nn transpose mechanism (fixed in API)
+     files: depthai_helpers/utils.py
+     functions: def to_tensor_result(packet):
+Pair 8
+  A: Default median size: 5
+     files: README.md, depthai_helpers/arg_manager.py
+     functions: optional arguments:; def parseArgs():
+  B: Eeprom v7 flash update in calibration (#707)
+     files: calibrate.py, requirements.txt
+     functions: class Main:; def parse_args():; pyqt5>5,<5.15.6 ; platform_machine != "armv6l" and platform_machine != "armv7l"
+Pair 9
+  A: add more quotes paths
+     files: launcher/windows/installer_win64.iss, launcher/windows/src/create_shortcut.ps1
+     functions: begin; $Shortcut.TargetPath = "`"$PSScriptRoot\venv\Scripts\python.exe`""; $WshShell = New-Object -comObject WScript.Shell
+  B: No `os.setsid` on Windows
+     files: depthai_helpers/app_manager.py
+     functions: class App:
+Pair 10
+  A: Remove colormap argument from create_stereo
+     files: depthai_sdk/src/depthai_sdk/components/stereo_component.py, depthai_sdk/src/depthai_sdk/oak_camera.py
+     functions: class StereoComponent(Component):; class OakCamera:
+  B: Added some checks, updated image reader so it changes FPS
+     files: depthai_sdk/examples/replay/counter.py, depthai_sdk/src/depthai_sdk/components/camera_component.py, depthai_sdk/src/depthai_sdk/components/nn_component.py, depthai_sdk/src/depthai_sdk/components/stereo_component.py, depthai_sdk/src/depthai_sdk/readers/image_reader.py, depthai_sdk/src/depthai_sdk/replay.py
+     functions: class CameraComponent(Component):; class NNComponent(Component):; class StereoComponent(Component):; class ImageReader(AbstractReader):; class Replay:
+Pair 11
+  A: Update README.md
+     files: README.md
+     functions: This repo contains demo application, which can load different networks, create p
+  B: Make Open3D installation optional
+     files: README.md, depthai_helpers/projector_3d.py, install_requirements.py, requirements-optional.txt, requirements.txt
+     functions: To get the versions of these packages you need for the program, use pip: (Make s; subprocess.check_call([*pip_install, "-r", "requirements.txt"]); argcomplete==1.12.1

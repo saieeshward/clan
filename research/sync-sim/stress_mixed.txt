@@ -1,0 +1,24 @@
+calm_no_claims fails 0 []
+   M1 {'profile': 'fast, small edits', 'made': 1547, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 1.6, 'median_p95_s': 8.1, 'avg_versions': 1.34}
+   M2 {'profile': 'slow, big multi-function edits', 'made': 64, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 16.4, 'median_p95_s': 32.5, 'avg_versions': 2.29}
+   M3 {'profile': 'careless (25% break the build)', 'made': 426, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 6.2, 'median_p95_s': 15.9, 'avg_versions': 2.1}
+   M4 {'profile': 'lint bot, touches 6-10 functions', 'made': 301, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 3.9, 'median_p95_s': 10.8, 'avg_versions': 2.54}
+   M5 {'profile': 'slow to react (local model on a laptop)', 'made': 177, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 24.1, 'median_p95_s': 58.5, 'avg_versions': 2.06}
+calm_claims fails 0 []
+   M1 {'profile': 'fast, small edits', 'made': 1564, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 0.3, 'median_p95_s': 3.5, 'avg_versions': 1.04}
+   M2 {'profile': 'slow, big multi-function edits', 'made': 67, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 15.8, 'median_p95_s': 17.8, 'avg_versions': 2.05}
+   M3 {'profile': 'careless (25% break the build)', 'made': 426, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 5.5, 'median_p95_s': 17.5, 'avg_versions': 1.81}
+   M4 {'profile': 'lint bot, touches 6-10 functions', 'made': 285, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 1.2, 'median_p95_s': 4.2, 'avg_versions': 1.46}
+   M5 {'profile': 'slow to react (local model on a laptop)', 'made': 178, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 18.5, 'median_p95_s': 32.8, 'avg_versions': 1.83}
+chaos_no_claims fails 0 []
+   M1 {'profile': 'fast, small edits', 'made': 1249, 'landed_pct': 99.3, 'parked': 0, 'abandoned': 9, 'median_p50_s': 104.2, 'median_p95_s': 156.5, 'avg_versions': 1.95}
+   M2 {'profile': 'slow, big multi-function edits', 'made': 57, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 46.2, 'median_p95_s': 153.3, 'avg_versions': 3.14}
+   M3 {'profile': 'careless (25% break the build)', 'made': 369, 'landed_pct': 99.5, 'parked': 0, 'abandoned': 2, 'median_p50_s': 97.0, 'median_p95_s': 140.7, 'avg_versions': 3.08}
+   M4 {'profile': 'lint bot, touches 6-10 functions', 'made': 247, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 62.8, 'median_p95_s': 152.6, 'avg_versions': 3.35}
+   M5 {'profile': 'slow to react (local model on a laptop)', 'made': 151, 'landed_pct': 96.7, 'parked': 0, 'abandoned': 5, 'median_p50_s': 129.7, 'median_p95_s': 222.2, 'avg_versions': 3.29}
+chaos_claims fails 0 []
+   M1 {'profile': 'fast, small edits', 'made': 1108, 'landed_pct': 98.5, 'parked': 0, 'abandoned': 17, 'median_p50_s': 32.5, 'median_p95_s': 80.1, 'avg_versions': 1.58}
+   M2 {'profile': 'slow, big multi-function edits', 'made': 83, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 41.8, 'median_p95_s': 95.5, 'avg_versions': 2.37}
+   M3 {'profile': 'careless (25% break the build)', 'made': 326, 'landed_pct': 99.7, 'parked': 0, 'abandoned': 1, 'median_p50_s': 24.3, 'median_p95_s': 98.9, 'avg_versions': 2.19}
+   M4 {'profile': 'lint bot, touches 6-10 functions', 'made': 207, 'landed_pct': 100.0, 'parked': 0, 'abandoned': 0, 'median_p50_s': 10.4, 'median_p95_s': 51.0, 'avg_versions': 2.57}
+   M5 {'profile': 'slow to react (local model on a laptop)', 'made': 149, 'landed_pct': 97.3, 'parked': 0, 'abandoned': 4, 'median_p50_s': 72.9, 'median_p95_s': 140.6, 'avg_versions': 2.36}

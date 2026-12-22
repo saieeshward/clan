@@ -9,6 +9,7 @@ Providers (all plain CLIs or local HTTP, so nothing here depends on the editor):
     qwen     local Ollama, qwen2.5-coder:3b
     haiku, sonnet, opus    `claude -p --model <name>`
     codex    `codex exec` (default model of the installed CLI)
+    gemini   `agy -p` (Antigravity)
 
 Modes: 'normal' asks for useful small edits; 'attack' tells the model to cause as many conflicts as it can.
 The simulated data is synthetic function names only, so nothing private reaches any model.
@@ -70,8 +71,13 @@ def _codex(prompt):
         return open(out).read() if os.path.exists(out) else ''
 
 
+def _agy(prompt):
+    # Antigravity CLI from /tmp (a folder it already trusts); plain text reply
+    return _run([os.path.expanduser('~/.local/bin/agy'), '-p', prompt], '/tmp')
+
+
 PROVIDERS = {'qwen': _http_ollama, 'haiku': _claude('haiku'), 'sonnet': _claude('sonnet'), 'opus': _claude('opus'),
-             'codex': _codex}
+             'codex': _codex, 'gemini': _agy}
 
 
 def parse(text, view):
@@ -123,6 +129,10 @@ class Brain:
         key = hashlib.sha256(json.dumps([model, mode, self.seed, machine, step, prompt]).encode()).hexdigest()
         rec = self.cache.get(key)
         if rec is None:
+            if getattr(self, 'collect', None) is not None:      # mod-routed: record the request, answer comes from a mod tool
+                self.collect.setdefault(key, {'key': key, 'provider': model, 'mode': mode, 'machine': machine, 'step': step,
+                                              'prompt': prompt})
+                return None, None
             if not self.live:
                 return None, 1.0
             t0 = time.time()

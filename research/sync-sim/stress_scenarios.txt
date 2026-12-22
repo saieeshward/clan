@@ -1,0 +1,21 @@
+PASS kill_M2_midwork {'problems': [], 'landed': 382, 'elections': 0, 'rejects': 29, 'cas_fail': 2, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 1.2}
+PASS M1_M2_same_function_x10 {'problems': [], 'landed': 410, 'elections': 0, 'rejects': 46, 'cas_fail': 3, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 2.9}
+PASS sequencer_dies_after_fetch {'problems': [], 'landed': 377, 'elections': 4, 'rejects': 34, 'cas_fail': 1, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 4.1}
+PASS sequencer_dies_after_apply {'problems': [], 'landed': 355, 'elections': 4, 'rejects': 29, 'cas_fail': 0, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 3.3}
+PASS sequencer_dies_before_push {'problems': [], 'landed': 374, 'elections': 4, 'rejects': 26, 'cas_fail': 3, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 2.7}
+PASS sequencer_dies_after_push_sent {'problems': [], 'landed': 379, 'elections': 4, 'rejects': 29, 'cas_fail': 3, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 4.2}
+PASS sequencer_dies_after_push_ok {'problems': [], 'landed': 356, 'elections': 4, 'rejects': 22, 'cas_fail': 1, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 4.3}
+PASS push_succeeds_reply_lost {'problems': [], 'landed': 404, 'elections': 0, 'rejects': 45, 'cas_fail': 1, 'ambiguous': 29, 'split_brain_s': 0.0, 'p95_land_s': 18.6}
+PASS M3_cut_off_misses_40_plus_changes {'problems': [], 'landed': 341, 'elections': 0, 'rejects': 27, 'cas_fail': 1, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 8.7}
+PASS split_brain_sequencer_in_minority {'problems': [], 'landed': 360, 'elections': 0, 'rejects': 41, 'cas_fail': 0, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 1.3}
+PASS stale_sequencer_wakes_and_pushes {'problems': [], 'landed': 366, 'elections': 2, 'rejects': 24, 'cas_fail': 2, 'ambiguous': 0, 'split_brain_s': 0.1, 'p95_land_s': 2.8}
+PASS rejections_lost_heavy_loss {'problems': [], 'landed': 334, 'elections': 0, 'rejects': 92, 'cas_fail': 4, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 70.9}
+PASS rename_vs_new_call_x5 {'problems': [], 'landed': 342, 'elections': 0, 'rejects': 35, 'cas_fail': 0, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 2.1}
+PASS author_disk_wiped_and_sequencer_killed {'problems': [], 'landed': 327, 'elections': 1, 'rejects': 35, 'cas_fail': 0, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 1.9}
+PASS all_five_crash_at_once {'problems': [], 'landed': 352, 'elections': 0, 'rejects': 29, 'cas_fail': 1, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 4.2}
+PASS git_remote_down_60s {'problems': [], 'landed': 345, 'elections': 0, 'rejects': 56, 'cas_fail': 0, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 55.1}
+PASS malicious_sequencer_forgery_replay {'problems': [], 'landed': 356, 'elections': 1, 'rejects': 32, 'cas_fail': 2, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 2.6}
+PASS first_three_in_line_die {'problems': [], 'landed': 274, 'elections': 1, 'rejects': 22, 'cas_fail': 2, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 1.9}
+PASS clock_skew_fast_timer {'problems': [], 'landed': 386, 'elections': 0, 'rejects': 26, 'cas_fail': 3, 'ambiguous': 0, 'split_brain_s': 0.0, 'p95_land_s': 2.6}
+PASS everything_at_once {'problems': [], 'landed': 267, 'elections': 1, 'rejects': 143, 'cas_fail': 5, 'ambiguous': 8, 'split_brain_s': 0.0, 'p95_land_s': 98.9}
+20 / 20 scenarios passed
