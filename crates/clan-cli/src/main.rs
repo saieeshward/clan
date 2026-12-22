@@ -137,6 +137,8 @@ enum Commands {
     GitSetup,
     /// Show what is new for one agent across a tree of .clan files (spec
     /// §24.6): tasks ready to claim, tasks others finished, a claim it lost,
+    /// stale claims (unchanged here for longer than their lease) to take
+    /// over or to keep alive,
     /// `msg_*` keys addressed `to:<agent>` or `to:all` by someone else, and
     /// decisions others recorded in threads the agent owns or has a branch
     /// in. What is shown is recorded as seen, outside the repository. When
@@ -170,6 +172,11 @@ enum Commands {
         /// With --wait: give up after this many seconds and exit 0 (0 = never).
         #[arg(long, value_name = "SECS", default_value_t = 1800)]
         timeout: u64,
+        /// A claimed task whose file has not changed in this folder for this
+        /// many seconds is stale and may be taken over (a task's own `lease`
+        /// key wins). Measured with this machine's clock only.
+        #[arg(long, value_name = "SECS", default_value_t = 600)]
+        lease: u64,
     },
     /// Materialise the human view from the structured members (spec §23).
     Render {
@@ -556,13 +563,16 @@ fn main() -> Result<()> {
             wait,
             interval,
             timeout,
+            lease,
         } => {
+            anyhow::ensure!(lease > 0, "--lease must be at least 1 second");
             let opts = InboxOptions {
                 agent,
                 paths,
                 state,
                 all,
                 peek,
+                lease: Some(std::time::Duration::from_secs(lease)),
             };
             if board {
                 cmd_inbox_board(opts, &hints)
@@ -1102,11 +1112,12 @@ fn cmd_git_setup(hints: &Hints) -> Result<()> {
     Ok(())
 }
 
-/// The hint for claiming a task (spec §24.6): one shared key, so two
-/// simultaneous claims collide and the second is refused.
-fn claim_hint(root: &std::path::Path, file: &str, task: &str, me: &str) -> String {
-    let path = root.join(file);
-    let shown = std::env::current_dir()
+/// `rel` (a path, or a command starting with one, relative to the scan
+/// root) as seen from the current folder.
+fn shown(root: &std::path::Path, rel: &str) -> String {
+    let (path, rest) = rel.split_once(' ').unwrap_or((rel, ""));
+    let path = root.join(path);
+    let path = std::env::current_dir()
         .ok()
         .and_then(|cwd| {
             path.strip_prefix(cwd)
@@ -1114,11 +1125,36 @@ fn claim_hint(root: &std::path::Path, file: &str, task: &str, me: &str) -> Strin
                 .map(std::path::Path::to_path_buf)
         })
         .unwrap_or(path);
+    let path = match path.to_string_lossy() {
+        // A script in the current folder must be run as ./claim.sh.
+        p if !rest.is_empty() && !p.contains('/') => format!("./{p}"),
+        p => p.into_owned(),
+    };
+    if rest.is_empty() {
+        path
+    } else {
+        format!("{path} {rest}")
+    }
+}
+
+/// The hint for claiming a task (spec §24.6): one shared key, so two
+/// simultaneous claims collide and the second is refused.
+fn claim_hint(root: &std::path::Path, file: &str, task: &str, me: &str) -> String {
     format!(
         "claim: clan patch-data {} --set owner={me} --set status=claimed --agent {me} \
          --action \"claimed {task}\", then clansync submit; if clansync status says PAUSED \
          you lost the race: clansync resolve, then take another",
-        shown.display()
+        shown(root, file)
+    )
+}
+
+/// The hint for taking over a stale claim (spec §24.6).
+fn takeover_hint(root: &std::path::Path, task: &clan_sdk::inbox::Task, me: &str) -> String {
+    format!(
+        "take over stale {} from {}: {}",
+        task.id,
+        task.owner.as_deref().unwrap_or("?"),
+        shown(root, &task.takeover_command(me)),
     )
 }
 
@@ -1127,16 +1163,21 @@ fn cmd_inbox_board(opts: InboxOptions, hints: &Hints) -> Result<()> {
         !opts.agent.trim().is_empty(),
         "give your agent id: clan inbox <agent-id> --board [PATH...]"
     );
-    let board = clan_sdk::inbox::board(&opts.agent, &opts.paths);
+    let board = clan_sdk::inbox::board(&opts.agent, &opts.paths, opts.lease);
     for warning in &board.warnings {
         eprintln!("warning: {warning}");
     }
     for line in board.lines() {
         println!("{line}");
     }
+    let mut next = Vec::new();
     if let Some(task) = board.first_ready() {
-        hints.emit(&[claim_hint(&board.root, &task.file, &task.id, &board.agent)]);
+        next.push(claim_hint(&board.root, &task.file, &task.id, &board.agent));
     }
+    if let Some(task) = board.first_stale() {
+        next.push(takeover_hint(&board.root, task, &board.agent));
+    }
+    hints.emit(&next);
     Ok(())
 }
 
@@ -1168,6 +1209,15 @@ fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Res
     println!("{}", report.summary());
     let me = &report.agent;
     let mut next = Vec::new();
+    let item = |kind| report.items.iter().find(|i| i.kind == kind);
+    if let Some(item) = item(clan_sdk::ItemKind::OwnStale) {
+        next.push(format!(
+            "others may take {} over now: record progress in {}, or run {} (any change to the task file keeps it yours)",
+            item.key,
+            shown(&report.root, &item.file),
+            shown(&report.root, &item.detail),
+        ));
+    }
     if let Some(item) = report
         .items
         .iter()
@@ -1175,11 +1225,15 @@ fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Res
     {
         next.push(claim_hint(&report.root, &item.file, &item.key, me));
     }
-    if let Some(item) = report
-        .items
-        .iter()
-        .find(|i| i.kind == clan_sdk::ItemKind::Message)
-    {
+    if let Some(item) = item(clan_sdk::ItemKind::Stale) {
+        next.push(format!(
+            "take over {} from {}: {} (only while it is still stale; the owner may come back)",
+            item.key,
+            item.from,
+            shown(&report.root, &item.detail),
+        ));
+    }
+    if let Some(item) = item(clan_sdk::ItemKind::Message) {
         next.push(format!(
             "reply from a file only you write (your branch of {}, or your plan file): \
              clan patch-data <file> --namespace --agent {me} --action reply --set \"msg_{me}_<NNN>=<HH:MM>Z to:{} | <text>\"",

@@ -20,8 +20,10 @@
 //!   and `symbols`). An open task whose needs are done and that the agent may
 //!   take is *ready*; a task that became done is announced to everyone else;
 //!   a task the agent had claimed that now has another owner is reported to
-//!   it. [`board`] shows every task at once, and [`wait`] blocks until
-//!   something new arrives.
+//!   it. A claimed task whose file has not changed here for its lease is
+//!   *stale*: others may take it over, and its owner is told. [`board`]
+//!   shows every task at once, and [`wait`] blocks until something new
+//!   arrives.
 //!
 //! A **thread** is `X.clan` together with every `X/*.clan` (fork branches),
 //! named `X` relative to the scan root, which is the enclosing git
@@ -41,6 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use serde_yaml::{Mapping, Value};
@@ -54,6 +57,9 @@ const NAMESPACE_PREFIX: &str = "agents/";
 /// Decisions recorded by tools, not agents: `clan merge` logs each join as
 /// `clan-merge`, next to the closing agent's own decision. Not activity.
 const TOOL_AGENTS: &[&str] = &["clan-merge"];
+/// How long a claimed task may go without a change before it is stale, when
+/// neither its `lease` key nor the caller says otherwise.
+pub const DEFAULT_LEASE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// What an inbox item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,6 +70,12 @@ pub enum ItemKind {
     Done,
     /// A task the agent had claimed now belongs to someone else.
     Claimed,
+    /// A task someone else claimed whose file has not changed here for its
+    /// lease: the agent may take it over.
+    Stale,
+    /// A task the agent claimed whose file has not changed here for its
+    /// lease: others may take it over unless it lands a change.
+    OwnStale,
     /// A `msg_*` data key addressed to the agent.
     Message,
     /// A decision another agent recorded in one of the agent's threads.
@@ -71,9 +83,23 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
-    /// Ready, done and claimed: items about the task board.
+    /// Ready, done, claimed and stale: items about the task board.
     pub fn is_board(self) -> bool {
-        matches!(self, Self::Ready | Self::Done | Self::Claimed)
+        matches!(
+            self,
+            Self::Ready | Self::Done | Self::Claimed | Self::Stale | Self::OwnStale
+        )
+    }
+
+    /// Listed before everything else, across threads: a claim about to be
+    /// lost, then work to take.
+    fn rank(self) -> u8 {
+        match self {
+            Self::OwnStale => 0,
+            Self::Ready => 1,
+            Self::Stale => 2,
+            _ => 3,
+        }
     }
 }
 
@@ -92,13 +118,17 @@ pub struct InboxItem {
     /// The message value, the decision's rationale, or the task title, on
     /// one line.
     pub text: String,
-    /// For a ready task, what it may touch: `files: ...; symbols: ...`.
+    /// For a ready task, what it may touch: `files: ...; symbols: ...`; for
+    /// a stale one, the command to take it over or to keep it.
     pub detail: String,
     /// The file it was read from, relative to the scan root.
     pub file: String,
     /// Best-effort time, used only to order the output: a decision's
     /// timestamp, or a message's leading `HH:MMZ` dated by its file.
     pub when: Option<DateTime<Utc>>,
+    /// For a stale task: how long its file has not changed here, and its
+    /// lease.
+    pub lapse: Option<(std::time::Duration, std::time::Duration)>,
 }
 
 impl InboxItem {
@@ -110,6 +140,24 @@ impl InboxItem {
             ItemKind::Done if self.from.is_empty() => format!("done: {}", self.text),
             ItemKind::Done => format!("done by {}: {}", self.from, self.text),
             ItemKind::Claimed => format!("claimed by {} (not you)", self.from),
+            ItemKind::Stale => {
+                let (idle, lease) = self.lapse.unwrap_or_default();
+                format!(
+                    "stale: claimed by {}, no change here for {} (lease {}); take over: {}",
+                    self.from,
+                    span(idle),
+                    span(lease),
+                    self.detail
+                )
+            }
+            ItemKind::OwnStale => {
+                let (idle, _) = self.lapse.unwrap_or_default();
+                format!(
+                    "your claim is stale here ({}): land progress or {}",
+                    span(idle),
+                    self.detail
+                )
+            }
             ItemKind::Message => format!("message from {}: {}", self.from, self.text),
             ItemKind::Decision if self.text.is_empty() => {
                 format!("{} decided \"{}\"", self.from, self.key)
@@ -139,6 +187,8 @@ pub struct Scan {
     pub tasks: Vec<Task>,
     /// Number of `.clan` files read.
     pub files: usize,
+    /// How soon the next claimed task goes stale, if one is claimed.
+    pub next_lapse: Option<std::time::Duration>,
 }
 
 /// What to run [`inbox`] with.
@@ -154,6 +204,15 @@ pub struct InboxOptions {
     pub all: bool,
     /// Do not record what is reported as seen.
     pub peek: bool,
+    /// How long a claimed task may go unchanged before it is stale, unless
+    /// the task has a `lease` key; `None` means [`DEFAULT_LEASE`].
+    pub lease: Option<std::time::Duration>,
+}
+
+impl InboxOptions {
+    fn lease(&self) -> std::time::Duration {
+        self.lease.unwrap_or(DEFAULT_LEASE)
+    }
 }
 
 /// What [`inbox`] found.
@@ -208,6 +267,8 @@ impl InboxReport {
             (ItemKind::Ready, "ready"),
             (ItemKind::Done, "done"),
             (ItemKind::Claimed, "claimed"),
+            (ItemKind::Stale, "stale"),
+            (ItemKind::OwnStale, "own stale"),
         ] {
             let n = count(kind);
             if n > 0 {
@@ -227,6 +288,16 @@ impl InboxReport {
     }
 }
 
+/// A duration for people: `45 s` under two minutes, else whole minutes.
+pub fn span(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 120 {
+        format!("{secs} s")
+    } else {
+        format!("{} min", secs / 60)
+    }
+}
+
 fn plural(n: usize, word: &str) -> String {
     if n == 1 {
         format!("{n} {word}")
@@ -238,7 +309,7 @@ fn plural(n: usize, word: &str) -> String {
 /// Scan `opts.paths`, report what is new for `opts.agent`, and record it as
 /// seen unless `opts.peek`. Never fails: problems become warnings.
 pub fn inbox(opts: &InboxOptions) -> InboxReport {
-    run(opts, false).0
+    run(opts, false).report
 }
 
 fn scan_paths(opts: &InboxOptions) -> Vec<PathBuf> {
@@ -249,11 +320,21 @@ fn scan_paths(opts: &InboxOptions) -> Vec<PathBuf> {
     }
 }
 
+/// What [`run`] found, with what [`wait`] needs to know besides.
+struct Run {
+    report: InboxReport,
+    /// How many files could not be opened.
+    unreadable: usize,
+    /// How soon the next claim goes stale.
+    next_lapse: Option<std::time::Duration>,
+}
+
 /// [`inbox`], also returning how many files could not be opened. With
 /// `quiet_unreadable`, those are not warned about (a file being written
 /// right now; [`wait`] reads it again next round).
-fn run(opts: &InboxOptions, quiet_unreadable: bool) -> (InboxReport, usize) {
-    let scan = scan(&opts.agent, &scan_paths(opts));
+fn run(opts: &InboxOptions, quiet_unreadable: bool) -> Run {
+    let scan = scan(&opts.agent, &scan_paths(opts), opts.lease());
+    let next_lapse = scan.next_lapse;
     let unreadable = scan.unreadable.len();
     let mut warnings = scan.warnings;
     if !quiet_unreadable {
@@ -317,15 +398,21 @@ fn run(opts: &InboxOptions, quiet_unreadable: bool) -> (InboxReport, usize) {
         recorded,
         timed_out: None,
     };
-    (report, unreadable)
+    Run {
+        report,
+        unreadable,
+        next_lapse,
+    }
 }
 
-/// Ready tasks first (all threads); then by thread, board items first, then
-/// newest first; items without a time last.
+/// First, across all threads: own stale claims, ready tasks, stale tasks to
+/// take over. Then by thread, board items first, then newest first; items
+/// without a time last.
 fn sort_items(items: &mut [InboxItem]) {
     items.sort_by(|a, b| {
-        (a.kind != ItemKind::Ready)
-            .cmp(&(b.kind != ItemKind::Ready))
+        a.kind
+            .rank()
+            .cmp(&b.kind.rank())
             .then_with(|| a.thread.cmp(&b.thread))
             .then_with(|| b.kind.is_board().cmp(&a.kind.is_board()))
             .then_with(|| b.when.cmp(&a.when))
@@ -343,11 +430,13 @@ fn sort_items(items: &mut [InboxItem]) {
 /// exactly as [`inbox`] would (recorded as seen unless `opts.peek`).
 ///
 /// Every `interval` it stats the `*.clan` files under the paths and reads
-/// them again only when one was added, removed, or changed size or mtime.
-/// A file that cannot be opened (being written right now) is skipped without
-/// a warning and read again next round. After `timeout` (`None`: never) it
-/// returns an empty report with `timed_out` set. `opts.all` is ignored: seen
-/// items would wake it at once.
+/// them again only when one was added, removed, or changed size or mtime,
+/// or when a claimed task's lease runs out (it sleeps no longer than that,
+/// so a stale claim wakes it although no file changed). A file that cannot
+/// be opened (being written right now) is skipped without a warning and
+/// read again next round. After `timeout` (`None`: never) it returns an
+/// empty report with `timed_out` set. `opts.all` is ignored: seen items
+/// would wake it at once.
 pub fn wait(
     opts: &InboxOptions,
     interval: std::time::Duration,
@@ -366,25 +455,38 @@ pub fn wait(
     let start = Instant::now();
     let mut last = None;
     let mut retry = false;
+    // When the next claimed task goes stale: read again then, changed or not.
+    let mut lapse: Option<Instant> = None;
     let mut warnings = Vec::new();
     loop {
         let print = fingerprint(&paths);
-        if retry || last.as_ref() != Some(&print) {
+        let lapsed = lapse.is_some_and(|at| Instant::now() >= at);
+        if retry || lapsed || last.as_ref() != Some(&print) {
             // Look without recording; record only once there is news, so a
             // concurrent `clan inbox` that marked things seen is respected.
-            let (looked, unreadable) = run(&peek, true);
-            retry = unreadable > 0 && last.as_ref() != Some(&print);
+            let looked = run(&peek, true);
+            retry = looked.unreadable > 0 && last.as_ref() != Some(&print);
             last = Some(print);
+            // A little late rather than early: the scan measures with the
+            // system clock, the sleep with a monotonic one.
+            lapse = looked
+                .next_lapse
+                .map(|d| Instant::now() + d + std::time::Duration::from_millis(20));
+            let looked = looked.report;
             warnings.clone_from(&looked.warnings);
             if !looked.items.is_empty() {
                 if opts.peek {
                     return looked;
                 }
-                let (report, _) = run(&opts, true);
+                let report = run(&opts, true).report;
                 if !report.items.is_empty() {
                     return report;
                 }
             }
+        }
+        let mut nap = interval;
+        if let Some(at) = lapse {
+            nap = nap.min(at.saturating_duration_since(Instant::now()));
         }
         let elapsed = start.elapsed();
         if let Some(timeout) = timeout {
@@ -401,9 +503,9 @@ pub fn wait(
                     ..InboxReport::default()
                 };
             }
-            std::thread::sleep(interval.min(timeout - elapsed));
+            std::thread::sleep(nap.min(timeout - elapsed));
         } else {
-            std::thread::sleep(interval);
+            std::thread::sleep(nap);
         }
     }
 }
@@ -437,7 +539,7 @@ fn fingerprint(paths: &[PathBuf]) -> Fingerprint {
 
 /// Shared-data keys that describe a task.
 const TASK_KEYS: &[&str] = &[
-    "task", "status", "owner", "needs", "not_by", "files", "symbols",
+    "task", "status", "owner", "needs", "not_by", "files", "symbols", "lease",
 ];
 
 /// A task: a thread whose shared data has a `task` key. Older tasks were
@@ -469,6 +571,14 @@ pub struct Task {
     pub claimers: BTreeSet<String>,
     /// Time of the newest decision that wrote `status` or `owner`.
     pub when: Option<DateTime<Utc>>,
+    /// How long a claim may go unchanged before it is stale: the task's
+    /// `lease` key (seconds), else the caller's default.
+    pub lease: std::time::Duration,
+    /// When the task's files last changed in this folder, by this machine's
+    /// clock: the newest mtime of `X.clan` and `X/*.clan`.
+    pub changed: Option<SystemTime>,
+    /// How long they have not changed, measured when they were read.
+    pub idle: Option<std::time::Duration>,
 }
 
 /// Whether an agent can take a task now.
@@ -483,6 +593,15 @@ pub enum Readiness {
     Barred(String),
     /// These needs are not done yet.
     Blocked(Vec<String>),
+    /// Claimed by `owner`, but unchanged here for `idle`, longer than its
+    /// lease: the agent may take it over.
+    Stale {
+        owner: String,
+        idle: std::time::Duration,
+    },
+    /// The agent's own claim, unchanged here for this long, longer than its
+    /// lease: others may take it over.
+    OwnStale(std::time::Duration),
 }
 
 impl Readiness {
@@ -494,7 +613,14 @@ impl Readiness {
             Self::Reserved(owner) => format!("no (left to {owner})"),
             Self::Barred(rule) => format!("no (not_by: {rule})"),
             Self::Blocked(needs) => format!("blocked by {}", needs.join(", ")),
+            Self::Stale { owner, idle } => format!("stale (owner {owner}, {})", span(*idle)),
+            Self::OwnStale(idle) => format!("no (your claim is stale, {})", span(*idle)),
         }
+    }
+
+    /// Ready, or stale: the agent can take it now.
+    pub fn is_takeable(&self) -> bool {
+        matches!(self, Self::Ready | Self::Stale { .. })
     }
 }
 
@@ -515,12 +641,37 @@ impl Task {
         self.status == status
     }
 
+    /// How long a claimed task has gone unchanged here, if that is at least
+    /// its lease. Open and done tasks, and claims without an owner, are
+    /// never stale.
+    pub fn stale(&self) -> Option<std::time::Duration> {
+        self.idle
+            .filter(|idle| self.is("claimed") && self.owner.is_some() && *idle >= self.lease)
+    }
+
+    /// For a claim that is not stale yet: how long until it is.
+    fn until_stale(&self) -> Option<std::time::Duration> {
+        if !self.is("claimed") || self.owner.is_none() || self.stale().is_some() {
+            return None;
+        }
+        self.idle.map(|idle| self.lease - idle)
+    }
+
     /// Whether `agent` can take this task, given every task scanned.
     pub fn readiness(&self, agent: &str, tasks: &[Task]) -> Readiness {
-        if !self.is("open") {
+        let stale = match (self.stale(), self.owner.as_deref()) {
+            (Some(idle), Some(owner)) if owner == agent => return Readiness::OwnStale(idle),
+            (Some(idle), Some(owner)) => Some((owner.to_string(), idle)),
+            _ => None,
+        };
+        if stale.is_none() && !self.is("open") {
             return Readiness::NotOpen;
         }
-        if let Some(owner) = self.owner.as_ref().filter(|o| *o != agent) {
+        if let Some(owner) = self
+            .owner
+            .as_ref()
+            .filter(|o| *o != agent && stale.is_none())
+        {
             return Readiness::Reserved(owner.clone());
         }
         for rule in &self.not_by {
@@ -540,14 +691,44 @@ impl Task {
             .filter(|need| !tasks.iter().any(|t| &t.id == *need && t.is("done")))
             .cloned()
             .collect();
-        if open.is_empty() {
-            Readiness::Ready
-        } else {
+        if !open.is_empty() {
             Readiness::Blocked(open)
+        } else if let Some((owner, idle)) = stale {
+            Readiness::Stale { owner, idle }
+        } else {
+            Readiness::Ready
         }
     }
 
-    fn read(thread: &str, files: &[Loaded]) -> Option<Self> {
+    /// The folder of the task's file, as a prefix: `tasks/`, or `./`. The
+    /// repository's `claim.sh` and `beat.sh` live next to the task files.
+    fn script_dir(&self) -> String {
+        match self.file.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/"),
+            None => "./".into(),
+        }
+    }
+
+    /// The command for `agent` to take this task over from its owner.
+    pub fn takeover_command(&self, agent: &str) -> String {
+        format!(
+            "{}claim.sh --takeover {} {agent}",
+            self.script_dir(),
+            self.id
+        )
+    }
+
+    /// The command for the owner to keep its claim fresh.
+    pub fn beat_command(&self, agent: &str) -> String {
+        format!("{}beat.sh {} {agent}", self.script_dir(), self.id)
+    }
+
+    fn read(
+        thread: &str,
+        files: &[Loaded],
+        lease: std::time::Duration,
+        now: SystemTime,
+    ) -> Option<Self> {
         let base_rel = format!("{thread}.clan");
         let base = files.iter().find(|f| f.rel == base_rel)?;
         let data = task_data(base, files);
@@ -615,6 +796,17 @@ impl Task {
             }
         }
 
+        // Measured with this machine's clock only: when the files last
+        // changed here, never a time written on another machine.
+        let changed = files.iter().filter_map(|f| f.modified).max();
+        let lease = data
+            .get("lease")
+            .map(scalar_text)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|secs| secs.is_finite() && *secs > 0.0)
+            .map(std::time::Duration::from_secs_f64)
+            .unwrap_or(lease);
+
         Some(Self {
             thread: thread.to_string(),
             file: base.rel.clone(),
@@ -633,6 +825,10 @@ impl Task {
             generation: writes.len(),
             claimers,
             when: when.or(base.updated_at),
+            lease,
+            changed,
+            // A file stamped in the future has just changed.
+            idle: changed.map(|at| now.duration_since(at).unwrap_or_default()),
             id,
         })
     }
@@ -711,9 +907,10 @@ fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
         .then(|| &text[prefix.len()..])
 }
 
-/// Board items for `agent`: ready tasks, tasks others finished, and tasks it
-/// had claimed that now belong to someone else. Identities change only when
-/// what is announced changes, so each is shown once.
+/// Board items for `agent`: ready tasks, tasks others finished, tasks it
+/// had claimed that now belong to someone else, and stale claims. Identities
+/// change only when what is announced changes, so each is shown once; a
+/// stale claim once per stale episode (the files' mtime here marks it).
 fn board_items(agent: &str, tasks: &[Task], out: &mut Collector) {
     for task in tasks {
         let owner = task.owner.clone().unwrap_or_default();
@@ -728,8 +925,30 @@ fn board_items(agent: &str, tasks: &[Task], out: &mut Collector) {
             detail,
             file: task.file.clone(),
             when: task.when,
+            lapse: None,
         };
-        if task.readiness(agent, tasks) == Readiness::Ready {
+        let episode = || {
+            let at = task
+                .changed
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .unwrap_or_default();
+            format!("{}.{:09}", at.as_secs(), at.subsec_nanos())
+        };
+        let readiness = task.readiness(agent, tasks);
+        if let Readiness::Stale { idle, .. } | Readiness::OwnStale(idle) = readiness {
+            let (kind, label, command) = match readiness {
+                Readiness::OwnStale(_) => {
+                    (ItemKind::OwnStale, "own-stale", task.beat_command(agent))
+                }
+                _ => (ItemKind::Stale, "stale", task.takeover_command(agent)),
+            };
+            let id = item_id(&[&task.thread, label, &owner, &generation, &episode()]);
+            out.push(InboxItem {
+                lapse: Some((idle, task.lease)),
+                ..item(kind, id, command)
+            });
+        }
+        if readiness == Readiness::Ready {
             let id = item_id(&[
                 &task.thread,
                 "ready",
@@ -763,13 +982,15 @@ pub struct Board {
     pub warnings: Vec<String>,
 }
 
-/// Read every task under `paths` (default `.`). Records nothing.
-pub fn board(agent: &str, paths: &[PathBuf]) -> Board {
-    let paths = scan_paths(&InboxOptions {
+/// Read every task under `paths` (default `.`), with `lease` (`None`:
+/// [`DEFAULT_LEASE`]) for tasks without a `lease` key. Records nothing.
+pub fn board(agent: &str, paths: &[PathBuf], lease: Option<std::time::Duration>) -> Board {
+    let opts = InboxOptions {
         paths: paths.to_vec(),
+        lease,
         ..InboxOptions::default()
-    });
-    let scan = scan(agent, &paths);
+    };
+    let scan = scan(agent, &scan_paths(&opts), opts.lease());
     let mut tasks = scan.tasks;
     tasks.sort_by(|a, b| {
         natural_key(&a.id)
@@ -842,6 +1063,16 @@ impl Board {
             .iter()
             .find(|t| t.readiness(&self.agent, &self.tasks) == Readiness::Ready)
     }
+
+    /// The first stale task the agent can take over.
+    pub fn first_stale(&self) -> Option<&Task> {
+        self.tasks.iter().find(|t| {
+            matches!(
+                t.readiness(&self.agent, &self.tasks),
+                Readiness::Stale { .. }
+            )
+        })
+    }
 }
 
 /// `T2` before `T10`: text and numbers compared as such.
@@ -872,8 +1103,13 @@ fn natural_key(id: &str) -> Vec<(String, u64)> {
 // ---------------------------------------------------------------------------
 
 /// Read every `.clan` file under `paths` and collect what concerns `agent`,
-/// seen or not.
-pub fn scan(agent: &str, paths: &[PathBuf]) -> Scan {
+/// seen or not. A claimed task without a `lease` key is stale after `lease`.
+pub fn scan(agent: &str, paths: &[PathBuf], lease: std::time::Duration) -> Scan {
+    scan_at(agent, paths, lease, SystemTime::now())
+}
+
+/// [`scan`], measuring how long task files went unchanged up to `now`.
+fn scan_at(agent: &str, paths: &[PathBuf], lease: std::time::Duration, now: SystemTime) -> Scan {
     let mut warnings = Vec::new();
     let root = scan_root(paths);
 
@@ -912,9 +1148,10 @@ pub fn scan(agent: &str, paths: &[PathBuf]) -> Scan {
     }
     let tasks: Vec<Task> = threads
         .iter()
-        .filter_map(|(thread, files)| Task::read(thread, files))
+        .filter_map(|(thread, files)| Task::read(thread, files, lease, now))
         .collect();
     board_items(agent, &tasks, &mut out);
+    let next_lapse = tasks.iter().filter_map(Task::until_stale).min();
     Scan {
         root,
         items: out.items,
@@ -923,6 +1160,7 @@ pub fn scan(agent: &str, paths: &[PathBuf]) -> Scan {
         unreadable,
         tasks,
         files: count,
+        next_lapse,
     }
 }
 
@@ -1022,6 +1260,8 @@ struct Loaded {
     fork_agent: Option<String>,
     title: Option<String>,
     updated_at: Option<DateTime<Utc>>,
+    /// The file's mtime, by this machine's clock.
+    modified: Option<SystemTime>,
     /// Data mappings: `None` for `shared/data.yaml`, else the namespace id.
     data: Vec<(Option<String>, Mapping)>,
     /// Decision lists, keyed the same way.
@@ -1033,7 +1273,10 @@ struct Loaded {
 fn load(path: &Path, warnings: &mut Vec<String>) -> Result<Loaded, String> {
     let raw = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(Cursor::new(raw)).map_err(|e| format!("not a zip: {e}"))?;
-    let mut loaded = Loaded::default();
+    let mut loaded = Loaded {
+        modified: modified(path),
+        ..Loaded::default()
+    };
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
@@ -1088,6 +1331,12 @@ fn load(path: &Path, warnings: &mut Vec<String>) -> Result<Loaded, String> {
         }
     }
     Ok(loaded)
+}
+
+/// A file's mtime: when it last changed in this folder, by this machine's
+/// clock. The only time a lease is measured against.
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// `decisions:` of a chain document (or a bare list).
@@ -1164,6 +1413,7 @@ fn collect_thread(agent: &str, thread: &str, files: &[Loaded], out: &mut Collect
                     detail: String::new(),
                     file: f.rel.clone(),
                     when: message_time(value, f.updated_at),
+                    lapse: None,
                 });
             }
         }
@@ -1191,6 +1441,7 @@ fn collect_thread(agent: &str, thread: &str, files: &[Loaded], out: &mut Collect
                     detail: String::new(),
                     file: f.rel.clone(),
                     when: d.when,
+                    lapse: None,
                 });
             }
         }
@@ -1448,6 +1699,7 @@ mod tests {
                 state: Some(self.state()),
                 all,
                 peek,
+                lease: None,
             })
         }
     }
@@ -1743,6 +1995,7 @@ mod tests {
             state: Some(t.state()),
             all: false,
             peek: true,
+            lease: None,
         });
         assert!(sub.items.iter().all(|i| i.thread == "tasks/T03"));
         let ids = |r: &InboxReport| {
@@ -1865,7 +2118,7 @@ mod tests {
         );
         let r = t.run("shrey", false, false);
         assert!(board_lines(&r).is_empty(), "{:?}", descriptions(&r));
-        let b = board("shrey", &[t.0.join("repo")]);
+        let b = board("shrey", &[t.0.join("repo")], None);
         let t09 = b.tasks.iter().find(|t| t.id == "T09").unwrap();
         assert_eq!(
             t09.readiness("shrey", &b.tasks),
@@ -1924,7 +2177,7 @@ mod tests {
         assert_eq!(ready("shrey"), vec!["T06"], "shrey owns T01");
         assert_eq!(ready("sai"), vec!["T05"], "not_by: sai");
         assert_eq!(ready("bob"), vec!["T05", "T06"]);
-        let b = board("shrey", &[t.0.join("repo")]);
+        let b = board("shrey", &[t.0.join("repo")], None);
         let label = |id: &str| {
             let task = b.tasks.iter().find(|t| t.id == id).unwrap();
             task.readiness("shrey", &b.tasks).label()
@@ -2072,7 +2325,7 @@ mod tests {
             &[CREATED],
         );
         t.clan("repo/plan/base.clan", &[("shared/data.yaml", "goal: x\n")]);
-        let b = board("shrey", &[t.0.join("repo")]);
+        let b = board("shrey", &[t.0.join("repo")], None);
         assert_eq!(
             b.lines(),
             vec![
@@ -2113,7 +2366,7 @@ mod tests {
                 ("agents/bob/data.yaml", "owner: bob\n"),
             ],
         );
-        let tasks = || board("shrey", &[t.0.join("repo")]).tasks;
+        let tasks = || board("shrey", &[t.0.join("repo")], None).tasks;
         let task = &tasks()[0];
         assert_eq!(
             (task.status.as_str(), task.owner.as_deref()),
@@ -2212,5 +2465,259 @@ mod tests {
         assert_eq!(r.timed_out, Some(Duration::from_millis(300)));
         assert_eq!(r.summary(), "inbox: nothing new for shrey after 0 s");
         assert_eq!(std::fs::read(t.state()).unwrap(), seen, "nothing recorded");
+    }
+
+    // --- Claim leases ---
+
+    /// Make `path` look unchanged here for `secs` seconds.
+    fn age(path: &Path, secs: u64) {
+        let at = SystemTime::now() - std::time::Duration::from_secs(secs);
+        std::fs::File::options()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    const CLAIM: D = ("d_1", "sai", "claimed T49", &["owner", "status"]);
+
+    /// tasks/T49.clan, claimed by sai, unchanged here for `secs` seconds.
+    fn claimed(t: &Tmp, extra: &str, secs: u64) -> PathBuf {
+        let data = format!("status: claimed\nowner: sai\nneeds: none\n{extra}");
+        let path = task_file(t, "T49", "Eval", &data, &[CREATED, CLAIM]);
+        age(&path, secs);
+        path
+    }
+
+    fn peek_with(t: &Tmp, agent: &str, lease: Option<u64>) -> InboxReport {
+        inbox(&InboxOptions {
+            agent: agent.into(),
+            paths: vec![t.0.join("repo")],
+            state: Some(t.state()),
+            peek: true,
+            lease: lease.map(std::time::Duration::from_secs),
+            ..InboxOptions::default()
+        })
+    }
+
+    const STALE_T49: &str = "tasks/T49 stale: claimed by sai, no change here for 11 min \
+                             (lease 10 min); take over: tasks/claim.sh --takeover T49 shrey";
+
+    #[test]
+    fn a_claim_is_stale_after_its_lease_and_not_before() {
+        let t = Tmp::new("stale");
+        let path = claimed(&t, "", 540);
+        assert!(board_lines(&peek_with(&t, "shrey", None)).is_empty());
+        assert!(board("shrey", &[t.0.join("repo")], None).tasks[0]
+            .stale()
+            .is_none());
+
+        age(&path, 700);
+        let r = peek_with(&t, "shrey", None);
+        assert_eq!(board_lines(&r), vec![STALE_T49]);
+        assert_eq!(r.items[0].kind, ItemKind::Stale);
+        assert_eq!(
+            r.lines()[0],
+            STALE_T49.replacen("tasks/T49 ", "tasks/T49  ", 1),
+            "the line as printed"
+        );
+        assert!(
+            r.summary()
+                .starts_with("inbox: 1 new for shrey (1 stale, 0 messages"),
+            "{}",
+            r.summary()
+        );
+
+        // A change in a legacy branch folder X/ counts as a change of X.
+        let m = "title: Eval\nfork:\n  agent_id: sai\n";
+        t.clan("repo/tasks/T49/sai.clan", &[("manifest.yaml", m)]);
+        assert!(board_lines(&peek_with(&t, "shrey", None)).is_empty());
+        age(&t.0.join("repo/tasks/T49/sai.clan"), 650);
+        let r = peek_with(&t, "shrey", None);
+        assert_eq!(r.items[0].lapse.unwrap().0.as_secs() / 60, 10, "newest");
+    }
+
+    #[test]
+    fn the_lease_key_overrides_the_default() {
+        let t = Tmp::new("leasekey");
+        claimed(&t, "lease: 60\n", 90);
+        task_file(
+            &t,
+            "T50",
+            "Long",
+            "status: claimed\nowner: bob\nlease: 3600\n",
+            &[CREATED],
+        );
+        age(&t.0.join("repo/tasks/T50.clan"), 700);
+        let keys = |r: InboxReport| -> Vec<String> {
+            r.items
+                .into_iter()
+                .filter(|i| i.kind == ItemKind::Stale)
+                .map(|i| format!("{} {}", i.key, i.describe()))
+                .collect()
+        };
+        assert_eq!(
+            keys(peek_with(&t, "shrey", None)),
+            vec![
+                "T49 stale: claimed by sai, no change here for 90 s (lease 60 s); \
+                  take over: tasks/claim.sh --takeover T49 shrey"
+            ],
+            "T49's lease is 60 s; T50's is an hour"
+        );
+        // Without its key, T49 would follow --lease.
+        claimed(&t, "", 90);
+        assert!(keys(peek_with(&t, "shrey", None)).is_empty());
+        assert_eq!(keys(peek_with(&t, "shrey", Some(60))).len(), 1);
+        assert_eq!(
+            keys(peek_with(&t, "shrey", Some(1))),
+            vec![
+                "T49 stale: claimed by sai, no change here for 90 s (lease 1 s); \
+                 take over: tasks/claim.sh --takeover T49 shrey"
+            ],
+            "T50 keeps its own hour"
+        );
+    }
+
+    #[test]
+    fn open_and_done_tasks_never_go_stale() {
+        let t = Tmp::new("never");
+        let day = 86_400;
+        for (id, data) in [
+            ("T01", "status: done\nowner: sai\n"),
+            ("T02", "status: open\nowner: none\n"),
+            ("T03", "status: open\nowner: sai\n"),
+            ("T04", "status: claimed\nowner: none\n"),
+        ] {
+            age(&task_file(&t, id, id, data, &[CREATED]), day);
+        }
+        for agent in ["shrey", "sai"] {
+            let r = peek_with(&t, agent, Some(1));
+            assert!(
+                !r.items
+                    .iter()
+                    .any(|i| matches!(i.kind, ItemKind::Stale | ItemKind::OwnStale)),
+                "{agent}: {:?}",
+                descriptions(&r)
+            );
+        }
+        let b = board(
+            "shrey",
+            &[t.0.join("repo")],
+            Some(std::time::Duration::from_secs(1)),
+        );
+        assert!(b.tasks.iter().all(|t| t.stale().is_none()));
+        assert!(b.first_stale().is_none());
+    }
+
+    #[test]
+    fn the_owner_gets_a_notice_not_the_stale_item() {
+        let t = Tmp::new("ownstale");
+        claimed(&t, "", 700);
+        let r = peek_with(&t, "sai", None);
+        assert_eq!(
+            board_lines(&r),
+            vec![
+                "tasks/T49 your claim is stale here (11 min): land progress or \
+                  tasks/beat.sh T49 sai"
+            ]
+        );
+        assert_eq!(r.items[0].kind, ItemKind::OwnStale);
+        assert!(r.summary().contains("(1 own stale, "), "{}", r.summary());
+        // Another agent's notice and the owner's are different items.
+        let other = peek_with(&t, "shrey", None);
+        assert_ne!(other.items[0].id, r.items[0].id);
+    }
+
+    #[test]
+    fn a_stale_episode_is_announced_once() {
+        let t = Tmp::new("episode");
+        claimed(&t, "", 700);
+        let first = t.run("shrey", false, false);
+        assert_eq!(board_lines(&first), vec![STALE_T49]);
+        assert!(t.run("shrey", false, false).items.is_empty(), "once");
+
+        // The owner lands a change (a beat): fresh again, nothing to say.
+        let path = claimed(&t, "beat: 1\n", 0);
+        assert!(t.run("shrey", false, false).items.is_empty());
+        // ...and later goes quiet again: a new episode, announced again.
+        age(&path, 720);
+        let again = t.run("shrey", false, false);
+        assert_eq!(
+            board_lines(&again),
+            vec![STALE_T49.replace("11 min", "12 min")]
+        );
+        assert_ne!(again.items[0].id, first.items[0].id);
+        assert!(t.run("shrey", false, false).items.is_empty());
+    }
+
+    #[test]
+    fn the_board_offers_a_stale_task() {
+        let t = Tmp::new("staleboard");
+        claimed(&t, "", 700);
+        task_file(
+            &t,
+            "T54",
+            "Report",
+            "status: open\nowner: none\nneeds: T49\n",
+            &[CREATED],
+        );
+        task_file(
+            &t,
+            "T60",
+            "Audit",
+            "status: claimed\nowner: sai\nnot_by: shrey\n",
+            &[CREATED],
+        );
+        age(&t.0.join("repo/tasks/T60.clan"), 700);
+        let b = board("shrey", &[t.0.join("repo")], None);
+        assert_eq!(
+            b.lines(),
+            vec![
+                "TASK  STATUS   OWNER  READY (shrey)              TITLE   SCOPE",
+                "T49   claimed  sai    stale (owner sai, 11 min)  Eval",
+                "T54   open     -      blocked by T49             Report",
+                "T60   claimed  sai    no (not_by: shrey)         Audit",
+            ]
+        );
+        assert!(b.first_ready().is_none());
+        assert_eq!(b.first_stale().map(|t| t.id.as_str()), Some("T49"));
+        assert!(b.tasks[0].readiness("shrey", &b.tasks).is_takeable());
+        assert_eq!(
+            b.tasks[0].readiness("sai", &b.tasks).label(),
+            "no (your claim is stale, 11 min)"
+        );
+        // Barred from T60: no stale item for it either.
+        assert_eq!(board_lines(&peek_with(&t, "shrey", None)), vec![STALE_T49]);
+    }
+
+    #[test]
+    fn wait_wakes_when_a_lease_runs_out_without_any_change() {
+        use std::time::{Duration, Instant};
+        let t = Tmp::new("waitlease");
+        claimed(&t, "lease: 1.5\n", 0);
+        let opts = InboxOptions {
+            agent: "shrey".into(),
+            paths: vec![t.0.join("repo")],
+            state: Some(t.state()),
+            ..InboxOptions::default()
+        };
+        assert!(inbox(&opts).items.is_empty());
+        let start = Instant::now();
+        // An interval far longer than the lease: only the lease can wake it.
+        let r = wait(
+            &opts,
+            Duration::from_secs(30),
+            Some(Duration::from_secs(20)),
+        );
+        let waited = start.elapsed();
+        assert!(r.timed_out.is_none());
+        assert!(
+            waited >= Duration::from_millis(1200) && waited < Duration::from_secs(5),
+            "{waited:?}"
+        );
+        assert_eq!(r.items.len(), 1);
+        assert_eq!(r.items[0].kind, ItemKind::Stale);
+        assert!(inbox(&opts).items.is_empty(), "recorded as seen");
     }
 }

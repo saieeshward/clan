@@ -2163,3 +2163,119 @@ fn inbox_board_ready_and_wait() {
          inbox: 1 new for sai (1 ready, 0 messages, 0 decisions) in 1 thread\n"
     );
 }
+
+#[test]
+fn inbox_reports_a_stale_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let file = dir.path().join("tasks/T49.clan");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let path = file.to_str().unwrap();
+    let out = clan(&[
+        "create",
+        "--title",
+        "Eval",
+        "--brief",
+        "b",
+        "--no-render",
+        "--output",
+        path,
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = clan(&[
+        "patch-data",
+        path,
+        "--set",
+        "task=T49",
+        "--set",
+        "status=open",
+        "--set",
+        "owner=none",
+        "--agent",
+        "chair",
+        "--action",
+        "created",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = clan(&[
+        "patch-data",
+        path,
+        "--set",
+        "owner=shrey-b",
+        "--set",
+        "status=claimed",
+        "--agent",
+        "shrey-b",
+        "--action",
+        "claimed T49",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let inbox = |agent: &str, extra: &[&str]| {
+        let seen = state.path().join(format!("{agent}.json"));
+        let mut args = vec!["inbox", agent, root, "--state", seen.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        let out = clan(&args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        (stdout(&out), stderr(&out))
+    };
+    // Fresh: nothing to say about the claim.
+    let (text, _) = inbox("sai", &["--peek"]);
+    assert_eq!(text, "inbox: nothing new for sai\n");
+
+    // The owner went quiet 11 minutes ago, by this machine's clock.
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(11 * 60 + 5);
+    std::fs::File::options()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+
+    let (text, hints) = inbox("sai", &[]);
+    assert_eq!(
+        text,
+        "tasks/T49  stale: claimed by shrey-b, no change here for 11 min (lease 10 min); \
+         take over: tasks/claim.sh --takeover T49 sai\n\
+         inbox: 1 new for sai (1 stale, 0 messages, 0 decisions) in 1 thread\n"
+    );
+    assert!(
+        hints.contains("next: take over T49 from shrey-b: "),
+        "{hints}"
+    );
+    assert!(
+        hints.contains("tasks/claim.sh --takeover T49 sai"),
+        "{hints}"
+    );
+    assert_eq!(inbox("sai", &[]).0, "inbox: nothing new for sai\n", "once");
+
+    let (text, hints) = inbox("shrey-b", &["--peek"]);
+    assert!(
+        text.starts_with(
+            "tasks/T49  your claim is stale here (11 min): land progress or \
+             tasks/beat.sh T49 shrey-b\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("take over"), "{text}");
+    assert!(hints.contains("others may take T49 over now"), "{hints}");
+
+    // A longer --lease: not stale yet.
+    assert_eq!(
+        inbox("bob", &["--peek", "--lease", "3600"]).0,
+        "inbox: nothing new for bob\n"
+    );
+
+    let (board, hints) = inbox("sai", &["--board"]);
+    assert!(
+        board.contains("T49   claimed  shrey-b  stale (owner shrey-b, 11 min)  Eval"),
+        "{board}"
+    );
+    assert!(
+        hints.contains("take over stale T49 from shrey-b:"),
+        "{hints}"
+    );
+    let out = clan(&["inbox", "sai", root, "--lease", "0"]);
+    assert!(!out.status.success());
+}

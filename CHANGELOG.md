@@ -35,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--wait [--interval SECS] [--timeout SECS]` blocks until something new
   arrives, prints it and exits, so an idle agent running it in the background
   is woken by new work; it rereads only files whose size or mtime changed.
+  **Claim leases**, so an agent that dies holding a task cannot stall the
+  tasks that need it: a claimed task whose file has not changed in this
+  folder for its lease (the task's `lease` key in seconds, else
+  `--lease SECS`, default 600) is stale. Each machine measures this from the
+  file's mtime with its own clock; times from other machines are never
+  compared. Other agents that may take it are told once per stale episode
+  (`stale: claimed by <owner>, no change here for 11 min (lease 10 min);
+  take over: tasks/claim.sh --takeover T49 <id>`), and `--board` shows
+  `stale (owner <owner>, N min)` as takeable; the owner is told instead
+  that its claim is stale and to land progress or run `tasks/beat.sh`.
+  `--wait` also wakes when a claim's lease runs out, without any file
+  changing.
 
 ## [1.1.5] - 2026-06-13
 
