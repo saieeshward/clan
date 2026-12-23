@@ -211,6 +211,7 @@ None of this requires CLAN to be in the loop at runtime.
 | `clan patch-html --selector` | Update one element of the human view |
 | `clan merge` | Merge parallel branches deterministically, zero LLM tokens |
 | `clan validate` | Check the output contract against the schema at any point |
+| `clan sync` | Several people's agents edit one git repo at once, live; works with Python clansync peers ([docs/clan-sync.md](docs/clan-sync.md)) |
 
 A Tauri desktop app renders the human view with click-to-edit. Edits land in the file as `edited_by: human` patches, part of the provenance chain.
 
@@ -223,6 +224,7 @@ A Tauri desktop app renders the human view with click-to-edit. Edits land in the
 | [AGENTS.md](AGENTS.md) | Instructions for AI agents creating and mutating `.clan` files |
 | [spec/CLAN-SPEC.md](spec/CLAN-SPEC.md) | Full format specification |
 | [spec/SEQUENCE-DIAGRAMS.md](spec/SEQUENCE-DIAGRAMS.md) | Key interaction flows |
+| [docs/clan-sync.md](docs/clan-sync.md) | `clan sync`: install, commands, compatibility with Python clansync |
 | [design/interpretability-research.clan](design/interpretability-research.clan) | Interpretability study of the format itself (a `.clan` deliverable) - field-by-field audit, drift experiment, and ranked v1.2 fixes |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
