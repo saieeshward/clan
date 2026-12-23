@@ -29,6 +29,9 @@ use clan_sdk::{
 };
 use clap::{Parser, Subcommand};
 
+#[cfg(feature = "sync")]
+mod sync;
+
 #[derive(Parser)]
 #[command(
     name = "clan",
@@ -421,6 +424,14 @@ enum Commands {
     /// Print a compact agent-oriented quick reference (< 200 tokens).
     /// Use this instead of --help when operating as an AI agent.
     AgentHelp,
+    /// Several people and their agents edit one git repo at the same time:
+    /// create, invite, join, run, submit, status, resolve, leave, seat.
+    /// Works with members who run Python clansync (CLAN sync protocol v0.3).
+    #[cfg(feature = "sync")]
+    Sync {
+        #[command(subcommand)]
+        cmd: sync::SyncCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -702,6 +713,8 @@ fn main() -> Result<()> {
             cmd_agent_help();
             Ok(())
         }
+        #[cfg(feature = "sync")]
+        Commands::Sync { cmd } => sync::main(cmd),
     }
 }
 
