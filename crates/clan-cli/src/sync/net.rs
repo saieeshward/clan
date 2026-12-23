@@ -29,17 +29,21 @@ use tokio::time::timeout;
 
 use super::daemon::Ev;
 use super::{
-    decode_ticket, encode_ticket, err, fail, fetch, join_code, join_proof, members, name_ok, need_name,
-    preflight, pub_hex, push, session_ok, signed_session, token_hex, unzlib, wall, zlib, Home, Res,
-    ALPN, ALPN_JOIN, LOCAL, MAX_FRAME, R_SESSION,
+    decode_ticket, encode_ticket, err, fail, fetch, join_code, join_proof, members, name_ok,
+    need_name, preflight, pub_hex, push, session_ok, signed_session, token_hex, unzlib, wall, zlib,
+    Home, Res, ALPN, ALPN_JOIN, LOCAL, MAX_FRAME, R_SESSION,
 };
 
 pub fn runtime() -> Res<tokio::runtime::Runtime> {
-    Ok(tokio::runtime::Builder::new_multi_thread().enable_all().build()?)
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?)
 }
 
 fn local_mode() -> bool {
-    std::env::var("CLANSYNC_LOCAL").map(|v| !v.is_empty() && v != "0").unwrap_or(false)
+    std::env::var("CLANSYNC_LOCAL")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false)
 }
 
 /// An endpoint with this member's key, for one ALPN.
@@ -52,7 +56,9 @@ pub async fn bind(sk: &SecretKey, alpn: &[u8]) -> Res<Endpoint> {
     } else {
         Endpoint::builder(presets::N0)
     };
-    let relays = std::env::var("CLANSYNC_RELAY_URL").ok().filter(|x| !x.trim().is_empty());
+    let relays = std::env::var("CLANSYNC_RELAY_URL")
+        .ok()
+        .filter(|x| !x.trim().is_empty());
     if let Some(urls) = &relays {
         let urls: Vec<RelayUrl> = urls
             .split(',')
@@ -62,7 +68,10 @@ pub async fn bind(sk: &SecretKey, alpn: &[u8]) -> Res<Endpoint> {
         b = b.relay_mode(RelayMode::custom(urls));
     }
     if let Ok(addr) = std::env::var("CLANSYNC_BIND") {
-        b = b.clear_ip_transports().bind_addr(addr.as_str()).map_err(|e| err(format!("CLANSYNC_BIND: {e}")))?;
+        b = b
+            .clear_ip_transports()
+            .bind_addr(addr.as_str())
+            .map_err(|e| err(format!("CLANSYNC_BIND: {e}")))?;
     }
     let ep = b
         .secret_key(sk.clone())
@@ -84,12 +93,20 @@ fn my_addr(ep: &Endpoint) -> EndpointAddr {
     let mut a = ep.addr();
     if local_mode() {
         for s in ep.bound_sockets() {
-            let s = if s.ip().is_unspecified() { SocketAddr::new([127, 0, 0, 1].into(), s.port()) } else { s };
+            let s = if s.ip().is_unspecified() {
+                SocketAddr::new([127, 0, 0, 1].into(), s.port())
+            } else {
+                s
+            };
             a = a.with_ip_addr(s);
         }
         if a.relay_urls().next().is_none() {
             let url = std::env::var("CLANSYNC_RELAY_URL").ok();
-            if let Some(u) = url.and_then(|u| u.split(',').next().and_then(|x| x.trim().parse::<RelayUrl>().ok())) {
+            if let Some(u) = url.and_then(|u| {
+                u.split(',')
+                    .next()
+                    .and_then(|x| x.trim().parse::<RelayUrl>().ok())
+            }) {
                 a = a.with_relay_url(u);
             }
         }
@@ -145,19 +162,25 @@ pub async fn send_msg(s: &mut SendStream, obj: &Value) -> Res<()> {
     }
     let mut frame = (b.len() as u32).to_be_bytes().to_vec();
     frame.extend_from_slice(&b);
-    s.write_all(&frame).await.map_err(|e| err(format!("send: {e}")))?;
+    s.write_all(&frame)
+        .await
+        .map_err(|e| err(format!("send: {e}")))?;
     Ok(())
 }
 
 pub async fn recv_msg(r: &mut RecvStream) -> Res<Value> {
     let mut n = [0u8; 4];
-    r.read_exact(&mut n).await.map_err(|e| err(format!("receive: {e}")))?;
+    r.read_exact(&mut n)
+        .await
+        .map_err(|e| err(format!("receive: {e}")))?;
     let n = u32::from_be_bytes(n) as usize;
     if n > MAX_FRAME {
         return fail("peer sent an oversized message");
     }
     let mut b = vec![0u8; n];
-    r.read_exact(&mut b).await.map_err(|e| err(format!("receive: {e}")))?;
+    r.read_exact(&mut b)
+        .await
+        .map_err(|e| err(format!("receive: {e}")))?;
     let m: Value = serde_json::from_slice(&unzlib(&b, 4 * MAX_FRAME)?)?;
     if !m.is_object() {
         return fail("bad message");
@@ -174,7 +197,9 @@ pub async fn cmd_invite(h: &Home, yes: bool) -> Res<()> {
         return fail("no session here; run clan sync create or join first");
     };
     if h.running().is_some() {
-        return fail("stop \"clan sync run\" in this clone first (Ctrl-C); restart it after the invite");
+        return fail(
+            "stop \"clan sync run\" in this clone first (Ctrl-C); restart it after the invite",
+        );
     }
     let ep = bind(&sk, ALPN_JOIN).await?;
     let r = invite(h, &st, &sk, &ep, yes).await;
@@ -195,7 +220,10 @@ fn fatal(e: anyhow::Error) -> Step {
     Step::Fatal(e)
 }
 
-async fn within<T, E: std::fmt::Display>(secs: u64, f: impl std::future::Future<Output = Result<T, E>>) -> Result<T, Step> {
+async fn within<T, E: std::fmt::Display>(
+    secs: u64,
+    f: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, Step> {
     match timeout(Duration::from_secs(secs), f).await {
         Err(_) => Err(Step::Retry("TimeoutError".into())),
         Ok(r) => r.map_err(retry),
@@ -255,10 +283,14 @@ async fn one_join(
     };
     let s0 = &st["s"];
     fetch(git, s0["branch"].as_str().unwrap_or("")).map_err(fatal)?;
-    let cur = git.read_note(&format!("{LOCAL}r/session")).unwrap_or(Value::Null);
+    let cur = git
+        .read_note(&format!("{LOCAL}r/session"))
+        .unwrap_or(Value::Null);
     let known: Vec<String> = members(s0).into_iter().map(|x| x.1).collect();
     if !session_ok(&cur, &known) {
-        return Err(fatal(err("the session in git is not signed by a known member")));
+        return Err(fatal(err(
+            "the session in git is not signed by a known member",
+        )));
     }
     let cur_members = members(&cur);
     if !name_ok(&name) || cur_members.iter().any(|(n, k)| *n == name || *k == key) {
@@ -267,7 +299,9 @@ async fn one_join(
         return Ok(false);
     }
     let nonce = token_hex(16);
-    send_msg(&mut send, &json!({ "nonce": nonce })).await.map_err(retry)?;
+    send_msg(&mut send, &json!({ "nonce": nonce }))
+        .await
+        .map_err(retry)?;
     let code = join_code(&pub_hex(sk), &key, &nonce);
     println!("\n'{name}' wants to join. Ask them, by voice, for the code on their screen.\nIt must be:  {code}");
     let answer = if yes {
@@ -298,12 +332,19 @@ async fn one_join(
     let old = git.rev(&format!("{LOCAL}r/session"));
     let parents: Vec<&str> = old.iter().map(String::as_str).collect();
     let c = git.note(&s, &parents).map_err(fatal)?;
-    push(git, &[format!("{c}:{R_SESSION}")], &[(R_SESSION, old.as_deref())]).map_err(fatal)?;
+    push(
+        git,
+        &[format!("{c}:{R_SESSION}")],
+        &[(R_SESSION, old.as_deref())],
+    )
+    .map_err(fatal)?;
     let mut st2 = st.clone();
     st2["rev"] = json!(c);
     st2["s"] = s.clone();
     h.save("session.json", &st2).map_err(fatal)?;
-    send_msg(&mut send, &json!({"rev": c, "s": s})).await.map_err(retry)?;
+    send_msg(&mut send, &json!({"rev": c, "s": s}))
+        .await
+        .map_err(retry)?;
     let _ = timeout(Duration::from_secs(15), recv_msg(&mut recv)).await;
     println!("'{name}' is in. Now both of you: clan sync run");
     Ok(true)
@@ -335,7 +376,16 @@ pub async fn cmd_join(h: &Home, ticket: &str, name: &str) -> Res<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn join(h: &Home, ep: &Endpoint, sk: &SecretKey, addr: EndpointAddr, k: &str, id: &str, name: &str, branch: &str) -> Res<()> {
+async fn join(
+    h: &Home,
+    ep: &Endpoint,
+    sk: &SecretKey,
+    addr: EndpointAddr,
+    k: &str,
+    id: &str,
+    name: &str,
+    branch: &str,
+) -> Res<()> {
     println!("Connecting ...");
     let me = pub_hex(sk);
     let talk = async {
@@ -344,12 +394,26 @@ async fn join(h: &Home, ep: &Endpoint, sk: &SecretKey, addr: EndpointAddr, k: &s
             .map_err(|_| err("TimeoutError"))?
             .map_err(|e| err(format!("{e}")))?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err(format!("{e}")))?;
-        send_msg(&mut send, &json!({"name": name, "proof": join_proof(k, &me)})).await?;
-        let m = timeout(Duration::from_secs(45), recv_msg(&mut recv)).await.map_err(|_| err("TimeoutError"))??;
+        send_msg(
+            &mut send,
+            &json!({"name": name, "proof": join_proof(k, &me)}),
+        )
+        .await?;
+        let m = timeout(Duration::from_secs(45), recv_msg(&mut recv))
+            .await
+            .map_err(|_| err("TimeoutError"))??;
         let inviter = key_hex(&conn.remote_id());
-        let nonce = m.get("nonce").and_then(Value::as_str).ok_or_else(|| err("no nonce"))?;
-        println!("\nRead this code to the person who invited you:  {}\nWaiting for approval ...", join_code(&inviter, &me, nonce));
-        let m = timeout(Duration::from_secs(600), recv_msg(&mut recv)).await.map_err(|_| err("TimeoutError"))??;
+        let nonce = m
+            .get("nonce")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err("no nonce"))?;
+        println!(
+            "\nRead this code to the person who invited you:  {}\nWaiting for approval ...",
+            join_code(&inviter, &me, nonce)
+        );
+        let m = timeout(Duration::from_secs(600), recv_msg(&mut recv))
+            .await
+            .map_err(|_| err("TimeoutError"))??;
         Ok::<_, anyhow::Error>((conn, send, inviter, m))
     };
     let (_conn, mut send, inviter, m) = talk.await.map_err(|e| {
@@ -365,13 +429,29 @@ async fn join(h: &Home, ep: &Endpoint, sk: &SecretKey, addr: EndpointAddr, k: &s
         return fail("the reply was not a valid membership");
     }
     if s["branch"].as_str() != Some(branch) {
-        return fail(format!("check out branch '{}' first, then ask for a new invite", s["branch"].as_str().unwrap_or("")));
+        return fail(format!(
+            "check out branch '{}' first, then ask for a new invite",
+            s["branch"].as_str().unwrap_or("")
+        ));
     }
-    h.save("session.json", &json!({"me": name, "rev": m.get("rev").cloned().unwrap_or(Value::Null), "s": s}))?;
+    h.save(
+        "session.json",
+        &json!({"me": name, "rev": m.get("rev").cloned().unwrap_or(Value::Null), "s": s}),
+    )?;
     let _ = send_msg(&mut send, &json!({"ok": true})).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let order: Vec<String> = s["order"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    println!("You are in, with: {}.\nNext: clan sync run", order.join(", "));
+    let order: Vec<String> = s["order"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    println!(
+        "You are in, with: {}.\nNext: clan sync run",
+        order.join(", ")
+    );
     Ok(())
 }
 
@@ -391,11 +471,21 @@ pub struct Shared {
 
 impl Shared {
     fn name_of(&self, key: &str) -> Option<String> {
-        self.members.read().ok()?.iter().find(|(n, k)| k == key && *n != self.me).map(|x| x.0.clone())
+        self.members
+            .read()
+            .ok()?
+            .iter()
+            .find(|(n, k)| k == key && *n != self.me)
+            .map(|x| x.0.clone())
     }
 
     fn key_of(&self, name: &str) -> Option<String> {
-        self.members.read().ok()?.iter().find(|(n, _)| n == name).map(|x| x.1.clone())
+        self.members
+            .read()
+            .ok()?
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|x| x.1.clone())
     }
 
     fn send(&self, e: Ev) {
@@ -412,13 +502,19 @@ pub async fn accept_loop(ep: Endpoint, sh: Arc<Shared>) {
         tokio::spawn(async move {
             let r = async {
                 let accepting = inc.accept().ok()?;
-                let conn = timeout(Duration::from_secs(20), accepting).await.ok()?.ok()?;
+                let conn = timeout(Duration::from_secs(20), accepting)
+                    .await
+                    .ok()?
+                    .ok()?;
                 let Some(name) = sh.name_of(&key_hex(&conn.remote_id())) else {
                     sh.send(Ev::PollSoon); // maybe a member I have not heard of yet
                     conn.close(VarInt::from_u32(1), b"not a member");
                     return None;
                 };
-                let (send, recv) = timeout(Duration::from_secs(20), conn.accept_bi()).await.ok()?.ok()?;
+                let (send, recv) = timeout(Duration::from_secs(20), conn.accept_bi())
+                    .await
+                    .ok()?
+                    .ok()?;
                 Some((conn, send, recv, name))
             }
             .await;
@@ -435,11 +531,18 @@ pub async fn dial_loop(ep: Endpoint, sh: Arc<Shared>, name: String) {
         let Some(key) = sh.key_of(&name) else {
             return;
         };
-        let linked = sh.linked.lock().map(|l| l.contains_key(&name)).unwrap_or(false);
+        let linked = sh
+            .linked
+            .lock()
+            .map(|l| l.contains_key(&name))
+            .unwrap_or(false);
         if !linked {
             let r = async {
                 let k = parse_key(&key)?;
-                let conn = timeout(Duration::from_secs(20), ep.connect(peer_addr(&k), ALPN)).await.ok()?.ok()?;
+                let conn = timeout(Duration::from_secs(20), ep.connect(peer_addr(&k), ALPN))
+                    .await
+                    .ok()?
+                    .ok()?;
                 let (send, recv) = conn.open_bi().await.ok()?;
                 Some((conn, send, recv))
             }
@@ -459,7 +562,13 @@ pub async fn dial_loop(ep: Endpoint, sh: Arc<Shared>, name: String) {
     }
 }
 
-async fn serve_link(sh: Arc<Shared>, conn: Connection, mut send: SendStream, mut recv: RecvStream, name: String) {
+async fn serve_link(
+    sh: Arc<Shared>,
+    conn: Connection,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    name: String,
+) {
     let id = sh.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     if let Ok(mut l) = sh.linked.lock() {
         if let Some((_, old)) = l.insert(name.clone(), (id, conn.clone())) {
@@ -467,7 +576,12 @@ async fn serve_link(sh: Arc<Shared>, conn: Connection, mut send: SendStream, mut
         }
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Value>(2000);
-    sh.send(Ev::LinkUp { name: name.clone(), id, tx, conn: conn.clone() });
+    sh.send(Ev::LinkUp {
+        name: name.clone(),
+        id,
+        tx,
+        conn: conn.clone(),
+    });
     let writer = async {
         while let Some(m) = rx.recv().await {
             if send_msg(&mut send, &m).await.is_err() {
@@ -477,7 +591,10 @@ async fn serve_link(sh: Arc<Shared>, conn: Connection, mut send: SendStream, mut
     };
     let reader = async {
         while let Ok(m) = recv_msg(&mut recv).await {
-            sh.send(Ev::Msg { name: name.clone(), m });
+            sh.send(Ev::Msg {
+                name: name.clone(),
+                m,
+            });
         }
     };
     tokio::select! {
@@ -519,21 +636,29 @@ mod tests {
     #[tokio::test]
     async fn frames_round_trip_over_a_quic_stream() {
         std::env::set_var("CLANSYNC_LOCAL", "1");
-        let a = bind(&SecretKey::from_bytes(&[9u8; 32]), ALPN).await.unwrap();
-        let b = bind(&SecretKey::from_bytes(&[10u8; 32]), ALPN).await.unwrap();
+        let a = bind(&SecretKey::from_bytes(&[9u8; 32]), ALPN)
+            .await
+            .unwrap();
+        let b = bind(&SecretKey::from_bytes(&[10u8; 32]), ALPN)
+            .await
+            .unwrap();
         let addr = my_addr(&b);
         let server = tokio::spawn(async move {
             let conn = b.accept().await.unwrap().accept().unwrap().await.unwrap();
             let (mut s, mut r) = conn.accept_bi().await.unwrap();
             let m = recv_msg(&mut r).await.unwrap();
-            send_msg(&mut s, &json!({"k": "ECHO", "m": m})).await.unwrap();
+            send_msg(&mut s, &json!({"k": "ECHO", "m": m}))
+                .await
+                .unwrap();
             let _ = recv_msg(&mut r).await;
             b.close().await;
         });
         let conn = a.connect(addr, ALPN).await.unwrap();
         let (mut s, mut r) = conn.open_bi().await.unwrap();
         let big = "x".repeat(100_000);
-        send_msg(&mut s, &json!({"k": "HELLO", "big": big})).await.unwrap();
+        send_msg(&mut s, &json!({"k": "HELLO", "big": big}))
+            .await
+            .unwrap();
         let back = recv_msg(&mut r).await.unwrap();
         assert_eq!(back["m"]["big"].as_str().unwrap().len(), 100_000);
         assert!(route(&conn).starts_with("direct"), "{}", route(&conn));

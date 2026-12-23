@@ -25,9 +25,9 @@ use serde_json::{json, Value};
 
 use super::git::{tail, Git, Opt};
 use super::{
-    err, fail, fetch, members, name_ok, preflight, pub_hex, push, pyjson, secretish, session_ok, sign,
-    token_hex, verify, wall, Change, Home, Res, SeatState, StateFile, HB, LEASE, LOCAL, MAX_PATCH,
-    RENEW, R_BOX, R_LEASE, SILENT,
+    err, fail, fetch, members, name_ok, preflight, pub_hex, push, pyjson, secretish, session_ok,
+    sign, token_hex, verify, wall, Change, Home, Res, SeatState, StateFile, HB, LEASE, LOCAL,
+    MAX_PATCH, RENEW, R_BOX, R_LEASE, SILENT,
 };
 
 pub struct RunArgs {
@@ -38,15 +38,44 @@ pub struct RunArgs {
 
 /// What reaches the daemon from its network tasks and background git runs.
 pub enum Ev {
-    Msg { name: String, m: Value },
-    LinkUp { name: String, id: u64, tx: tokio::sync::mpsc::Sender<Value>, conn: Connection },
-    LinkDown { name: String, id: u64 },
+    Msg {
+        name: String,
+        m: Value,
+    },
+    LinkUp {
+        name: String,
+        id: u64,
+        tx: tokio::sync::mpsc::Sender<Value>,
+        conn: Connection,
+    },
+    LinkDown {
+        name: String,
+        id: u64,
+    },
     PollSoon,
     Stop,
     Fetched(Option<String>),
-    LeasePushed { note: String, old: Option<String>, new_term: i64, release: bool, take: bool, sent: f64, err: Option<String> },
-    Landed { parent: String, note: String, old: String, l_old: Option<String>, sent: f64, err: Option<String> },
-    Published { state: String, err: Option<String> },
+    LeasePushed {
+        note: String,
+        old: Option<String>,
+        new_term: i64,
+        release: bool,
+        take: bool,
+        sent: f64,
+        err: Option<String>,
+    },
+    Landed {
+        parent: String,
+        note: String,
+        old: String,
+        l_old: Option<String>,
+        sent: f64,
+        err: Option<String>,
+    },
+    Published {
+        state: String,
+        err: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,7 +102,13 @@ pub struct Folder {
 }
 
 impl Folder {
-    fn new(seat: &str, path: &str, pending: Vec<Change>, synced: Option<String>, git: Option<Git>) -> Folder {
+    fn new(
+        seat: &str,
+        path: &str,
+        pending: Vec<Change>,
+        synced: Option<String>,
+        git: Option<Git>,
+    ) -> Folder {
         Folder {
             seat: seat.into(),
             path: path.into(),
@@ -114,7 +149,12 @@ struct Link {
 
 /// Where a new seat goes, and whether it may: it must not overlap the main
 /// folder or another seat, and must be empty if it exists.
-pub fn seat_path(top: &str, name: &str, path: Option<&str>, taken: &[(String, String)]) -> Res<String> {
+pub fn seat_path(
+    top: &str,
+    name: &str,
+    path: Option<&str>,
+    taken: &[(String, String)],
+) -> Res<String> {
     if !name_ok(name) {
         return fail("a seat name must be lower-case letters, digits and dashes");
     }
@@ -130,16 +170,31 @@ pub fn seat_path(top: &str, name: &str, path: Option<&str>, taken: &[(String, St
     for (seat, fpath) in taken {
         let fp = real_str(fpath);
         if real == fp || real.starts_with(&fp) || fp.starts_with(&real) {
-            let label = if seat.is_empty() { "your folder".to_string() } else { format!("seat {seat}") };
+            let label = if seat.is_empty() {
+                "your folder".to_string()
+            } else {
+                format!("seat {seat}")
+            };
             return fail(format!(
                 "{} overlaps {label} ({fpath}); seats need folders of their own{}",
                 path.display(),
-                if seat.is_empty() { ", outside the main one" } else { "" }
+                if seat.is_empty() {
+                    ", outside the main one"
+                } else {
+                    ""
+                }
             ));
         }
     }
-    if path.exists() && std::fs::read_dir(&path).map(|mut d| d.next().is_some()).unwrap_or(true) {
-        return fail(format!("{} already exists and is not empty", path.display()));
+    if path.exists()
+        && std::fs::read_dir(&path)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(true)
+    {
+        return fail(format!(
+            "{} already exists and is not empty",
+            path.display()
+        ));
     }
     Ok(path.to_string_lossy().to_string())
 }
@@ -240,7 +295,9 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn new(h: Home, a: RunArgs) -> Res<Daemon> {
-        let st = h.load("session.json").ok_or_else(|| err("no session here; run clan sync create or join first"))?;
+        let st = h
+            .load("session.json")
+            .ok_or_else(|| err("no session here; run clan sync create or join first"))?;
         let sk = h.key()?;
         let me = st["me"].as_str().unwrap_or("").to_string();
         let s = st["s"].clone();
@@ -250,9 +307,15 @@ impl Daemon {
         let git = h.git.clone();
         let mut folders = IndexMap::new();
         let top = git.top.to_string_lossy().to_string();
-        folders.insert(String::new(), Folder::new("", &top, d.pending, d.synced, Some(git.clone())));
+        folders.insert(
+            String::new(),
+            Folder::new("", &top, d.pending, d.synced, Some(git.clone())),
+        );
         for (n, x) in d.seats {
-            folders.insert(n.clone(), Folder::new(&n, &x.path, x.pending, x.synced, None));
+            folders.insert(
+                n.clone(),
+                Folder::new(&n, &x.path, x.pending, x.synced, None),
+            );
         }
         let (ev_tx, ev_rx) = channel();
         let mut me_ = Daemon {
@@ -346,12 +409,26 @@ impl Daemon {
         let st = StateFile {
             pending: m.pending.clone(),
             synced: m.synced.clone(),
-            tombs: self.tombs.iter().skip(skip).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            tombs: self
+                .tombs
+                .iter()
+                .skip(skip)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             seats: self
                 .folders
                 .iter()
                 .filter(|(n, _)| !n.is_empty())
-                .map(|(n, f)| (n.clone(), SeatState { path: f.path.clone(), pending: f.pending.clone(), synced: f.synced.clone() }))
+                .map(|(n, f)| {
+                    (
+                        n.clone(),
+                        SeatState {
+                            path: f.path.clone(),
+                            pending: f.pending.clone(),
+                            synced: f.synced.clone(),
+                        },
+                    )
+                })
                 .collect(),
         };
         self.h.save("state.json", &st)
@@ -364,7 +441,10 @@ impl Daemon {
     }
 
     pub fn all_pending(&self) -> Vec<Change> {
-        self.folders.values().flat_map(|f| f.pending.iter().cloned()).collect()
+        self.folders
+            .values()
+            .flat_map(|f| f.pending.iter().cloned())
+            .collect()
     }
 
     fn member_key(&self, n: &str) -> Option<String> {
@@ -381,7 +461,14 @@ impl Daemon {
     }
 
     fn order(&self) -> Vec<String> {
-        self.s["order"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+        self.s["order"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn budget(&self) -> f64 {
@@ -398,11 +485,18 @@ impl Daemon {
             .values()
             .find(|f| real_str(&f.path) == rt)
             .map(|f| f.seat.clone())
-            .ok_or_else(|| err(format!("{top} is not a seat of this clan sync; make one with: clan sync seat add NAME")))
+            .ok_or_else(|| {
+                err(format!(
+                    "{top} is not a seat of this clan sync; make one with: clan sync seat add NAME"
+                ))
+            })
     }
 
     fn fgit(&mut self, seat: &str) -> Res<Git> {
-        let f = self.folders.get_mut(seat).ok_or_else(|| err(format!("no seat called {seat:?}")))?;
+        let f = self
+            .folders
+            .get_mut(seat)
+            .ok_or_else(|| err(format!("no seat called {seat:?}")))?;
         if f.git.is_none() {
             if !Path::new(&f.path).is_dir() {
                 return fail(format!(
@@ -410,7 +504,10 @@ impl Daemon {
                     f.seat, f.path, f.seat
                 ));
             }
-            f.git = Some(Git::new(Path::new(&f.path), &format!("seat-{}.index", f.seat))?);
+            f.git = Some(Git::new(
+                Path::new(&f.path),
+                &format!("seat-{}.index", f.seat),
+            )?);
         }
         Ok(f.git.clone().expect("set above"))
     }
@@ -420,7 +517,10 @@ impl Daemon {
     }
 
     fn main_tree(&self) -> Res<String> {
-        let m = self.main.clone().ok_or_else(|| err("main is not known yet"))?;
+        let m = self
+            .main
+            .clone()
+            .ok_or_else(|| err("main is not known yet"))?;
         self.git.tree(&m)
     }
 
@@ -431,7 +531,10 @@ impl Daemon {
         let base = self.main_tree()?;
         if self.role == Role::S {
             return Ok(match self.acc.last() {
-                Some((_, t)) => (t.clone(), self.acc.iter().map(|(c, _)| c.cid.clone()).collect()),
+                Some((_, t)) => (
+                    t.clone(),
+                    self.acc.iter().map(|(c, _)| c.cid.clone()).collect(),
+                ),
                 None => (base, HashSet::new()),
             });
         }
@@ -455,18 +558,33 @@ impl Daemon {
             }
             if Some(&t) != self.draft.want.as_ref() {
                 let w = self.draft.want.clone().unwrap_or_default();
-                self.once(format!("draft|{w}"), "draft does not match its changes; waiting for main instead");
+                self.once(
+                    format!("draft|{w}"),
+                    "draft does not match its changes; waiting for main instead",
+                );
                 return Ok((base, HashSet::new()));
             }
             self.draft.tree = Some(t);
         }
-        Ok((self.draft.tree.clone().unwrap_or(base), self.draft.items.iter().map(|x| x.0.clone()).collect()))
+        Ok((
+            self.draft.tree.clone().unwrap_or(base),
+            self.draft.items.iter().map(|x| x.0.clone()).collect(),
+        ))
     }
 
     // ---- my changes
 
     #[allow(clippy::too_many_arguments)]
-    pub fn make(&self, base: &str, tree: &str, msg: &str, agent: &str, cid: Option<&str>, v: i64, after: Option<String>) -> Res<Change> {
+    pub fn make(
+        &self,
+        base: &str,
+        tree: &str,
+        msg: &str,
+        agent: &str,
+        cid: Option<&str>,
+        v: i64,
+        after: Option<String>,
+    ) -> Res<Change> {
         use base64::Engine;
         let patch = self.git.diff(base, tree)?;
         if patch.len() > MAX_PATCH {
@@ -481,7 +599,9 @@ impl Daemon {
             })
             .collect();
         let mut c = Change {
-            cid: cid.map(String::from).unwrap_or_else(|| format!("{}:{}", self.me, token_hex(8))),
+            cid: cid
+                .map(String::from)
+                .unwrap_or_else(|| format!("{}:{}", self.me, token_hex(8))),
             v,
             author: self.me.clone(),
             agent: agent.into(),
@@ -508,10 +628,19 @@ impl Daemon {
         self.cast(json!({"k": "SUBMIT", "c": c.wire_json()}));
     }
 
-    pub fn submit(&mut self, seat: &str, msg: &str, agent: &str, force: bool) -> Res<(String, Vec<String>)> {
+    pub fn submit(
+        &mut self,
+        seat: &str,
+        msg: &str,
+        agent: &str,
+        force: bool,
+    ) -> Res<(String, Vec<String>)> {
         let who = if seat.is_empty() { "you" } else { "this seat" };
         let clash = |b: &[String]| {
-            err(format!("a teammate changed the same lines as {who} in: {}. Run: clan sync resolve", b.join(", ")))
+            err(format!(
+                "a teammate changed the same lines as {who} in: {}. Run: clan sync resolve",
+                b.join(", ")
+            ))
         };
         if let Some(b) = &self.folders[seat].blocked {
             return Err(clash(b));
@@ -530,7 +659,10 @@ impl Daemon {
         let risky: Vec<&String> = files.iter().filter(|x| secretish(x)).collect();
         if !risky.is_empty() && !force {
             let r: Vec<&str> = risky.iter().map(|x| x.as_str()).collect();
-            return fail(format!("these look like secrets: {}. Add them to .gitignore, or use --force", r.join(", ")));
+            return fail(format!(
+                "these look like secrets: {}. Add them to .gitignore, or use --force",
+                r.join(", ")
+            ));
         }
         let agent = if agent.is_empty() { seat } else { agent };
         let after = self.folders[seat].pending.last().map(|c| c.cid.clone());
@@ -543,7 +675,11 @@ impl Daemon {
         let n = files.len();
         self.say(format!(
             "{} submitted {}: {msg} ({n} file{})",
-            if seat.is_empty() { "you".to_string() } else { format!("seat {seat}") },
+            if seat.is_empty() {
+                "you".to_string()
+            } else {
+                format!("seat {seat}")
+            },
             c.cid,
             if n > 1 { "s" } else { "" }
         ));
@@ -564,7 +700,10 @@ impl Daemon {
         self.bury(gone.iter().map(|c| c.cid.clone()).collect());
         let label = self.folders[seat].label(false);
         for c in gone {
-            self.say(format!("TAKEN BACK {} \"{}\": {why}. The edits are still in {label}.", c.cid, c.msg));
+            self.say(format!(
+                "TAKEN BACK {} \"{}\": {why}. The edits are still in {label}.",
+                c.cid, c.msg
+            ));
         }
         Ok(())
     }
@@ -598,7 +737,10 @@ impl Daemon {
                     return Err(e);
                 }
                 let s = e.to_string();
-                self.once(format!("seat|{n}|{}", s.chars().take(80).collect::<String>()), format!("seat {n}: {s}"));
+                self.once(
+                    format!("seat|{n}|{}", s.chars().take(80).collect::<String>()),
+                    format!("seat {n}: {s}"),
+                );
             }
         }
         Ok(())
@@ -613,7 +755,12 @@ impl Daemon {
         let (view, acc) = self.view()?;
         let (mut target, mut prev) = (view, None::<String>);
         let landed = &self.landed;
-        let open: Vec<Change> = self.folders[seat].pending.iter().filter(|c| !landed.contains_key(&c.cid)).cloned().collect();
+        let open: Vec<Change> = self.folders[seat]
+            .pending
+            .iter()
+            .filter(|c| !landed.contains_key(&c.cid))
+            .cloned()
+            .collect();
         if open.len() != self.folders[seat].pending.len() {
             self.f(seat).pending = open;
             self.save()?;
@@ -626,26 +773,54 @@ impl Daemon {
                 i += 1;
                 continue;
             }
-            let (tree, bad) = self.git.merge(c.base.as_deref().unwrap_or(""), c.tree.as_deref().unwrap_or(""), &target)?;
+            let (tree, bad) = self.git.merge(
+                c.base.as_deref().unwrap_or(""),
+                c.tree.as_deref().unwrap_or(""),
+                &target,
+            )?;
             if !bad.is_empty() {
                 if !acc.is_empty() {
                     return Ok(()); // only main may make me take work back; wait for it
                 }
-                self.drop_changes(seat, i, &format!("it clashes with a teammate's change in {}", bad.join(", ")))?;
+                self.drop_changes(
+                    seat,
+                    i,
+                    &format!("it clashes with a teammate's change in {}", bad.join(", ")),
+                )?;
                 break;
             }
             if tree == target {
                 // somebody else already made the same edit
-                self.say(format!("{} \"{}\": a teammate already made the same edit", c.cid, c.msg));
-                self.f(seat).pending.retain(|x| x.cid != c.cid || x.v != c.v);
+                self.say(format!(
+                    "{} \"{}\": a teammate already made the same edit",
+                    c.cid, c.msg
+                ));
+                self.f(seat)
+                    .pending
+                    .retain(|x| x.cid != c.cid || x.v != c.v);
                 self.bury(vec![c.cid.clone()]);
                 return self.sync_folder(seat, &HashSet::new());
             }
-            if c.base.as_deref() != Some(target.as_str()) || c.after != prev || bump.contains(&c.cid) {
-                let n = self.make(&target, &tree, &c.msg, &c.agent, Some(&c.cid), c.v + 1, prev.clone())?;
+            if c.base.as_deref() != Some(target.as_str())
+                || c.after != prev
+                || bump.contains(&c.cid)
+            {
+                let n = self.make(
+                    &target,
+                    &tree,
+                    &c.msg,
+                    &c.agent,
+                    Some(&c.cid),
+                    c.v + 1,
+                    prev.clone(),
+                )?;
                 let same = n.patch == c.patch && c.after == prev && !bump.contains(&c.cid);
                 let new = if same {
-                    Change { base: Some(target.clone()), tree: Some(tree.clone()), ..c.clone() }
+                    Change {
+                        base: Some(target.clone()),
+                        tree: Some(tree.clone()),
+                        ..c.clone()
+                    }
                 } else {
                     n.clone()
                 };
@@ -688,15 +863,28 @@ impl Daemon {
         }
         if tree != mine {
             // refuses to touch a file that changed since the snapshot
-            if let Err(e) = fg.run_o(&["read-tree", "-m", "-u", &mine, &tree], &Opt { index: Some(&idx), ..Default::default() }) {
+            if let Err(e) = fg.run_o(
+                &["read-tree", "-m", "-u", &mine, &tree],
+                &Opt {
+                    index: Some(&idx),
+                    ..Default::default()
+                },
+            ) {
                 let label = self.folders[seat].label(false);
-                self.once(format!("busy|{seat}|{target}"), format!("will retry updating {label}: {e}"));
+                self.once(
+                    format!("busy|{seat}|{target}"),
+                    format!("will retry updating {label}: {e}"),
+                );
                 return Ok(false);
             }
             let files = fg.files(&mine, &tree)?;
             let label = self.folders[seat].label(false);
             let shown: Vec<&str> = files.iter().take(6).map(String::as_str).collect();
-            self.say(format!("updated {label}: {}{}", shown.join(", "), if files.len() > 6 { " ..." } else { "" }));
+            self.say(format!(
+                "updated {label}: {}{}",
+                shown.join(", "),
+                if files.len() > 6 { " ..." } else { "" }
+            ));
         }
         let f = self.f(seat);
         f.synced = Some(target.to_string());
@@ -713,10 +901,16 @@ impl Daemon {
         let mut want = view;
         for c in self.folders[seat].pending.clone() {
             if !acc.contains(&c.cid) {
-                let (t, bad) = self.git.merge(c.base.as_deref().unwrap_or(""), c.tree.as_deref().unwrap_or(""), &want)?;
+                let (t, bad) = self.git.merge(
+                    c.base.as_deref().unwrap_or(""),
+                    c.tree.as_deref().unwrap_or(""),
+                    &want,
+                )?;
                 want = t;
                 if !bad.is_empty() {
-                    return Ok("waiting for the current changes to land; try again in a moment".into());
+                    return Ok(
+                        "waiting for the current changes to land; try again in a moment".into(),
+                    );
                 }
             }
         }
@@ -725,8 +919,16 @@ impl Daemon {
         if !self.update_folder(seat, &want, true)? {
             return Ok("your files changed while merging; run it again".into());
         }
-        let clans: Vec<String> = files.iter().filter(|x| x.ends_with(".clan")).cloned().collect();
-        let texts: Vec<String> = files.iter().filter(|x| !x.ends_with(".clan")).cloned().collect();
+        let clans: Vec<String> = files
+            .iter()
+            .filter(|x| x.ends_with(".clan"))
+            .cloned()
+            .collect();
+        let texts: Vec<String> = files
+            .iter()
+            .filter(|x| !x.ends_with(".clan"))
+            .cloned()
+            .collect();
         let mut out = vec![];
         if !texts.is_empty() {
             out.push(format!(
@@ -744,19 +946,36 @@ impl Daemon {
     /// side as "ours", so what already landed (a teammate's claim, say) wins,
     /// and the values of mine that clashed are recorded in its merge report.
     /// Python clansync runs `clan merge3`; this calls the same code.
-    fn resolve_clans(&mut self, seat: &str, paths: &[String], base: &str, mine: &str, team: &str) -> String {
+    fn resolve_clans(
+        &mut self,
+        seat: &str,
+        paths: &[String],
+        base: &str,
+        mine: &str,
+        team: &str,
+    ) -> String {
         let (mut done, mut failed) = (vec![], vec![]);
         let fpath = PathBuf::from(&self.folders[seat].path);
         for p in paths {
             let blob = |tree: &str| -> Vec<u8> {
-                match self.git.exec(&["cat-file", "blob", &format!("{tree}:{p}")], &Opt { ok: &[0, 128], ..Default::default() }) {
+                match self.git.exec(
+                    &["cat-file", "blob", &format!("{tree}:{p}")],
+                    &Opt {
+                        ok: &[0, 128],
+                        ..Default::default()
+                    },
+                ) {
                     Ok((0, b)) => b,
                     _ => vec![],
                 }
             };
             let r = (|| -> Res<()> {
                 let (b, t, m) = (blob(base), blob(team), blob(mine));
-                let base_f = if b.is_empty() { None } else { Some(clan_sdk::ClanFile::from_bytes(b)?) };
+                let base_f = if b.is_empty() {
+                    None
+                } else {
+                    Some(clan_sdk::ClanFile::from_bytes(b)?)
+                };
                 let team_f = clan_sdk::ClanFile::from_bytes(t)?;
                 let mine_f = clan_sdk::ClanFile::from_bytes(m)?;
                 let out = clan_sdk::merge3(base_f.as_ref(), &team_f, &mine_f)?;
@@ -777,7 +996,10 @@ impl Daemon {
             ));
         }
         if !failed.is_empty() {
-            msg.push(format!("could not merge {}; each holds your version: check it before you submit", failed.join(", ")));
+            msg.push(format!(
+                "could not merge {}; each holds your version: check it before you submit",
+                failed.join(", ")
+            ));
         }
         msg.join("\n")
     }
@@ -790,10 +1012,15 @@ impl Daemon {
         if let Some(rev) = rev.filter(|r| *r != self.srev) {
             if let Some(s) = self.session_chain(&rev) {
                 let old: HashSet<String> = members(&self.s).into_iter().map(|x| x.0).collect();
-                let new: Vec<String> = members(&s).into_iter().map(|x| x.0).filter(|n| !old.contains(n)).collect();
+                let new: Vec<String> = members(&s)
+                    .into_iter()
+                    .map(|x| x.0)
+                    .filter(|n| !old.contains(n))
+                    .collect();
                 self.s = s.clone();
                 self.srev = rev.clone();
-                self.h.save("session.json", &json!({"me": self.me, "rev": rev, "s": s}))?;
+                self.h
+                    .save("session.json", &json!({"me": self.me, "rev": rev, "s": s}))?;
                 if let Some(sh) = &self.shared {
                     if let Ok(mut m) = sh.members.write() {
                         *m = members(&self.s);
@@ -803,7 +1030,10 @@ impl Daemon {
                     self.say(format!("{n} joined the session"));
                 }
             } else {
-                self.once(format!("session|{rev}"), "ALARM: the member list in git was changed by a non-member; ignoring it");
+                self.once(
+                    format!("session|{rev}"),
+                    "ALARM: the member list in git was changed by a non-member; ignoring it",
+                );
             }
         }
         let main = self.git.rev(&format!("{LOCAL}main"));
@@ -821,13 +1051,30 @@ impl Daemon {
             self.audit(old.as_deref(), &main)?;
             self.main = Some(main.clone());
             self.dirty_main = true;
-            let left: Vec<(String, i64)> = self.draft.items.iter().filter(|x| !self.landed.contains_key(&x.0)).cloned().collect();
-            if self.next_draft.as_ref().map(|d| d.base.as_deref() == Some(main.as_str())).unwrap_or(false) {
+            let left: Vec<(String, i64)> = self
+                .draft
+                .items
+                .iter()
+                .filter(|x| !self.landed.contains_key(&x.0))
+                .cloned()
+                .collect();
+            if self
+                .next_draft
+                .as_ref()
+                .map(|d| d.base.as_deref() == Some(main.as_str()))
+                .unwrap_or(false)
+            {
                 self.draft = self.next_draft.take().expect("checked");
             } else if !left.is_empty() {
                 // its first items landed; the rest still stands on top (view() checks)
                 let now = self.now();
-                self.draft = Draft { base: Some(main), items: left, tree: None, at: now, want: self.draft.want.clone() };
+                self.draft = Draft {
+                    base: Some(main),
+                    items: left,
+                    tree: None,
+                    at: now,
+                    want: self.draft.want.clone(),
+                };
             }
             if self.role == Role::S {
                 self.redraft()?;
@@ -848,7 +1095,13 @@ impl Daemon {
             }
             self.box_seen.insert(n.clone(), r.clone());
             let ok = (|| -> Option<()> {
-                let b: Value = serde_json::from_str(&self.git.run(&["cat-file", "blob", &format!("{r}:box.json")]).ok()?).ok()?;
+                let b: Value = serde_json::from_str(
+                    &self
+                        .git
+                        .run(&["cat-file", "blob", &format!("{r}:box.json")])
+                        .ok()?,
+                )
+                .ok()?;
                 let tombs = b.get("tombs")?.as_object()?.clone();
                 let changes = b.get("changes")?.as_array()?.clone();
                 self.take_tombs(&n, &tombs);
@@ -858,7 +1111,10 @@ impl Daemon {
                 Some(())
             })();
             if ok.is_none() {
-                self.once(format!("box|{r}"), format!("could not read {n}'s changes from git"));
+                self.once(
+                    format!("box|{r}"),
+                    format!("could not read {n}'s changes from git"),
+                );
             }
         }
         Ok(())
@@ -873,8 +1129,17 @@ impl Daemon {
         if !self.git.is_ancestor(&self.srev, rev) {
             return None;
         }
-        let out = self.git.run(&["rev-list", "--reverse", "--first-parent", &format!("{}..{rev}", self.srev)]).ok()?;
-        let (mut known, mut n, mut last) = (self.member_keys(), self.s["n"].as_i64().unwrap_or(0), None);
+        let out = self
+            .git
+            .run(&[
+                "rev-list",
+                "--reverse",
+                "--first-parent",
+                &format!("{}..{rev}", self.srev),
+            ])
+            .ok()?;
+        let (mut known, mut n, mut last) =
+            (self.member_keys(), self.s["n"].as_i64().unwrap_or(0), None);
         for c in out.lines().filter(|l| !l.is_empty()) {
             let s = self.git.read_note(c)?;
             let sn = s["n"].as_i64().unwrap_or(0);
@@ -908,11 +1173,22 @@ impl Daemon {
                 parts.next().unwrap_or(""),
                 parts.next().unwrap_or(""),
             );
-            let trailer = msg.lines().find_map(|l| l.strip_prefix("Clan-Sync: ").filter(|j| j.starts_with('{') && j.ends_with('}')));
+            let trailer = msg.lines().find_map(|l| {
+                l.strip_prefix("Clan-Sync: ")
+                    .filter(|j| j.starts_with('{') && j.ends_with('}'))
+            });
             let Some(trailer) = trailer else {
                 if old.is_some() {
-                    let first = if msg.trim().is_empty() { String::new() } else { first_line(msg, 60) };
-                    self.say(format!("{} was pushed to {} directly, not through clan sync: {first}", &sha[..sha.len().min(8)], self.branch));
+                    let first = if msg.trim().is_empty() {
+                        String::new()
+                    } else {
+                        first_line(msg, 60)
+                    };
+                    self.say(format!(
+                        "{} was pushed to {} directly, not through clan sync: {first}",
+                        &sha[..sha.len().min(8)],
+                        self.branch
+                    ));
                 }
                 continue;
             };
@@ -921,7 +1197,10 @@ impl Daemon {
                 Ok(c) => c,
                 Err(why) => {
                     let s8 = &sha[..sha.len().min(8)];
-                    self.say(format!("ALARM: commit {s8} on {}: {why}. Check it by hand (git show {s8}).", self.branch));
+                    self.say(format!(
+                        "ALARM: commit {s8} on {}: {why}. Check it by hand (git show {s8}).",
+                        self.branch
+                    ));
                     continue;
                 }
             };
@@ -935,9 +1214,17 @@ impl Daemon {
                 let line = format!(
                     "landed {} by {author}{}: {}{}",
                     &sha[..sha.len().min(8)],
-                    if agent.is_empty() { String::new() } else { format!("/{agent}") },
+                    if agent.is_empty() {
+                        String::new()
+                    } else {
+                        format!("/{agent}")
+                    },
                     first_line(msg, 70),
-                    if author == self.me { format!("  ({secs:.0} s after submit)") } else { String::new() }
+                    if author == self.me {
+                        format!("  ({secs:.0} s after submit)")
+                    } else {
+                        String::new()
+                    }
                 );
                 self.say(line);
             }
@@ -948,18 +1235,34 @@ impl Daemon {
     }
 
     /// Check one landed commit's trailer; its change, or why not.
-    fn check_landed(&self, trailer: &str, parents: &str, tree: &str, live: bool) -> Result<Value, String> {
-        let mut t: Value = serde_json::from_str(trailer).map_err(|_| "it is malformed (JSONDecodeError)".to_string())?;
+    fn check_landed(
+        &self,
+        trailer: &str,
+        parents: &str,
+        tree: &str,
+        live: bool,
+    ) -> Result<Value, String> {
+        let mut t: Value = serde_json::from_str(trailer)
+            .map_err(|_| "it is malformed (JSONDecodeError)".to_string())?;
         let malformed = |k: &str| format!("it is malformed (KeyError: '{k}')");
-        let ssig = t.as_object_mut().and_then(|m| m.remove("seq_sig")).ok_or_else(|| malformed("seq_sig"))?;
+        let ssig = t
+            .as_object_mut()
+            .and_then(|m| m.remove("seq_sig"))
+            .ok_or_else(|| malformed("seq_sig"))?;
         let c = t.get("c").cloned().ok_or_else(|| malformed("c"))?;
         let seq = t.get("seq").and_then(Value::as_str).unwrap_or("");
         let seq_key = self.member_key(seq).unwrap_or_default();
-        if !verify(&seq_key, ssig.as_str().unwrap_or(""), &[json!("commit"), json!(parents), json!(tree), t.clone()]) {
+        if !verify(
+            &seq_key,
+            ssig.as_str().unwrap_or(""),
+            &[json!("commit"), json!(parents), json!(tree), t.clone()],
+        ) {
             return Err("the sequencer signature is wrong".into());
         }
         let g = |k: &str| c.get(k).cloned().unwrap_or(Value::Null);
-        let author_key = self.member_key(g("author").as_str().unwrap_or("")).unwrap_or_default();
+        let author_key = self
+            .member_key(g("author").as_str().unwrap_or(""))
+            .unwrap_or_default();
         let body = vec![
             json!("change"),
             g("cid"),
@@ -1006,22 +1309,43 @@ impl Daemon {
         let main = self.main.clone().unwrap_or_default();
         let head = self.git.rev("HEAD");
         if head.as_deref() != Some(main.as_str()) {
-            let cur = self.git.run_ok(&["symbolic-ref", "--short", "HEAD"], &[0, 1])?.1;
+            let cur = self
+                .git
+                .run_ok(&["symbolic-ref", "--short", "HEAD"], &[0, 1])?
+                .1;
             if cur != self.branch {
-                return fail(format!("you switched away from '{}'; switch back and run clan sync run again", self.branch));
+                return fail(format!(
+                    "you switched away from '{}'; switch back and run clan sync run again",
+                    self.branch
+                ));
             }
             let head = head.unwrap_or_default();
-            if self.git.run_ok(&["merge-base", "--is-ancestor", &head, &main], &[0, 1])?.0 != 0 {
+            if self
+                .git
+                .run_ok(&["merge-base", "--is-ancestor", &head, &main], &[0, 1])?
+                .0
+                != 0
+            {
                 self.once(
                     format!("commit|{head}"),
                     "PAUSED: you made a git commit yourself. Undo it but keep the edits with:  git reset --soft HEAD~1\n          then use: clan sync submit -m \"...\"",
                 );
                 return Ok(());
             }
-            self.git.run(&["update-ref", &format!("refs/heads/{}", self.branch), &main, &head])?;
+            self.git.run(&[
+                "update-ref",
+                &format!("refs/heads/{}", self.branch),
+                &main,
+                &head,
+            ])?;
             self.git.run(&["read-tree", &main])?;
         }
-        let seats: Vec<String> = self.folders.keys().filter(|n| !n.is_empty()).cloned().collect();
+        let seats: Vec<String> = self
+            .folders
+            .keys()
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .collect();
         for n in seats {
             self.move_seat(&n);
         }
@@ -1037,7 +1361,12 @@ impl Daemon {
             let main = self.main.clone().unwrap_or_default();
             let head = fg.rev("HEAD").unwrap_or_default();
             if head != main {
-                if self.git.run_ok(&["merge-base", "--is-ancestor", &head, &main], &[0, 1])?.0 != 0 {
+                if self
+                    .git
+                    .run_ok(&["merge-base", "--is-ancestor", &head, &main], &[0, 1])?
+                    .0
+                    != 0
+                {
                     if !self.folders[seat].stuck {
                         let path = self.folders[seat].path.clone();
                         self.say(format!(
@@ -1055,7 +1384,10 @@ impl Daemon {
         })();
         if let Err(e) = r {
             let s = e.to_string();
-            self.once(format!("seat|{seat}|{}", s.chars().take(80).collect::<String>()), format!("seat {seat}: {s}"));
+            self.once(
+                format!("seat|{seat}|{}", s.chars().take(80).collect::<String>()),
+                format!("seat {seat}: {s}"),
+            );
         }
     }
 
@@ -1064,7 +1396,11 @@ impl Daemon {
             return;
         };
         let k = (c.cid.clone(), c.v);
-        if self.pool.contains_key(&k) || self.landed.contains_key(&c.cid) || self.tombs.contains_key(&c.cid) || c.author == self.me {
+        if self.pool.contains_key(&k)
+            || self.landed.contains_key(&c.cid)
+            || self.tombs.contains_key(&c.cid)
+            || c.author == self.me
+        {
             return;
         }
         self.pool.insert(k, c.clone());
@@ -1074,7 +1410,11 @@ impl Daemon {
             self.say(format!(
                 "{}{} submitted: {}",
                 c.author,
-                if c.agent.is_empty() { String::new() } else { format!("/{}", c.agent) },
+                if c.agent.is_empty() {
+                    String::new()
+                } else {
+                    format!("/{}", c.agent)
+                },
                 first_line(&c.msg, 70)
             ));
         }
@@ -1084,7 +1424,10 @@ impl Daemon {
         let key = self.member_key(author).unwrap_or_default();
         for (cid, sig) in tombs {
             let sig = sig.as_str().unwrap_or("");
-            if cid.split(':').next() == Some(author) && !self.tombs.contains_key(cid) && verify(&key, sig, &[json!("tomb"), json!(cid)]) {
+            if cid.split(':').next() == Some(author)
+                && !self.tombs.contains_key(cid)
+                && verify(&key, sig, &[json!("tomb"), json!(cid)])
+            {
                 self.tombs.insert(cid.clone(), sig.to_string());
             }
         }
@@ -1105,10 +1448,17 @@ impl Daemon {
                 if let Some(m) = body.as_object_mut() {
                     m.remove("sig");
                 }
-                verify(&k, lv.get("sig").and_then(Value::as_str).unwrap_or(""), &[json!("lease"), body])
+                verify(
+                    &k,
+                    lv.get("sig").and_then(Value::as_str).unwrap_or(""),
+                    &[json!("lease"), body],
+                )
             });
             if ok != Some(true) {
-                self.once(format!("lease|{}", rev.unwrap_or_default()), "ALARM: unsigned lease in git; ignoring it");
+                self.once(
+                    format!("lease|{}", rev.unwrap_or_default()),
+                    "ALARM: unsigned lease in git; ignoring it",
+                );
                 return;
             }
         }
@@ -1147,27 +1497,51 @@ impl Daemon {
     }
 
     pub fn push_failed(&mut self, e: &str) {
-        let normal = ["stale info", "fetch first", "non-fast-forward", "failed to update ref", "cannot lock ref", "atomic"];
+        let normal = [
+            "stale info",
+            "fetch first",
+            "non-fast-forward",
+            "failed to update ref",
+            "cannot lock ref",
+            "atomic",
+        ];
         if normal.iter().any(|x| e.contains(x)) && !e.contains("denied") {
             return; // somebody else moved it: normal, look again
         }
         let now = self.now();
         self.pause = now + self.pause_len;
         self.pause_len = (self.pause_len * 2.0).min(60.0);
-        self.say(format!("git push failed, trying again in {:.0} s: {}", self.pause - now, tail(e, 250)));
+        self.say(format!(
+            "git push failed, trying again in {:.0} s: {}",
+            self.pause - now,
+            tail(e, 250)
+        ));
     }
 
     /// Take, renew or release the lease: one compare-and-swap push against
     /// the lease the decision was based on. Runs the push on another thread.
-    fn set_lease(&mut self, new_term: i64, seen: Option<String>, release: bool, take: bool, wait: bool) -> bool {
+    fn set_lease(
+        &mut self,
+        new_term: i64,
+        seen: Option<String>,
+        release: bool,
+        take: bool,
+        wait: bool,
+    ) -> bool {
         if self.lease_rev != seen {
             return false;
         }
         let old = self.lease_rev.clone();
-        let note = match self.git.note(&self.lease_note(new_term, release, self.proof()), &[]) {
+        let note = match self
+            .git
+            .note(&self.lease_note(new_term, release, self.proof()), &[])
+        {
             Ok(n) => n,
             Err(e) => {
-                self.once(format!("note|{e}"), format!("could not write a lease note: {e}"));
+                self.once(
+                    format!("note|{e}"),
+                    format!("could not write a lease note: {e}"),
+                );
                 return false;
             }
         };
@@ -1175,8 +1549,22 @@ impl Daemon {
         let (git, tx) = (self.git.clone(), self.ev_tx.clone());
         let sent = self.now();
         let job = move || {
-            let err = push(&git, &[format!("{note}:{R_LEASE}")], &[(R_LEASE, old.as_deref())]).err().map(|e| e.to_string());
-            Ev::LeasePushed { note, old, new_term, release, take, sent, err }
+            let err = push(
+                &git,
+                &[format!("{note}:{R_LEASE}")],
+                &[(R_LEASE, old.as_deref())],
+            )
+            .err()
+            .map(|e| e.to_string());
+            Ev::LeasePushed {
+                note,
+                old,
+                new_term,
+                release,
+                take,
+                sent,
+                err,
+            }
         };
         if wait {
             let ev = job();
@@ -1190,7 +1578,16 @@ impl Daemon {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn lease_pushed(&mut self, note: String, old: Option<String>, new_term: i64, release: bool, take: bool, sent: f64, e: Option<String>) {
+    fn lease_pushed(
+        &mut self,
+        note: String,
+        old: Option<String>,
+        new_term: i64,
+        release: bool,
+        take: bool,
+        sent: f64,
+        e: Option<String>,
+    ) {
         if take {
             self.taking = false;
         } else {
@@ -1204,7 +1601,13 @@ impl Daemon {
         self.last_git = self.now();
         self.pause_len = 15.0;
         let l = self.git.read_note(&note);
-        if self.lease_rev == old || self.lease.as_ref().map(|x| lterm(x) <= new_term).unwrap_or(true) {
+        if self.lease_rev == old
+            || self
+                .lease
+                .as_ref()
+                .map(|x| lterm(x) <= new_term)
+                .unwrap_or(true)
+        {
             self.see_lease(Some(note.clone()), l);
         }
         if release {
@@ -1237,7 +1640,10 @@ impl Daemon {
     }
 
     fn proof_len(&self) -> usize {
-        self.notes.get(&self.lease_rev.clone().unwrap_or_default()).map(|m| m.len()).unwrap_or(0)
+        self.notes
+            .get(&self.lease_rev.clone().unwrap_or_default())
+            .map(|m| m.len())
+            .unwrap_or(0)
     }
 
     /// Should I take the lease? Released, reported unreachable by a majority,
@@ -1257,10 +1663,17 @@ impl Daemon {
         let d = (pos(&self.me) - pos(lleader(&l))).rem_euclid(o.len().max(1) as i64) as f64;
         let (still, silent) = (now - self.lease_first, now - self.last_hb);
         let lr = self.lease_rev.clone().unwrap_or_default();
-        let noted = self.notes.get(&lr).map(|m| m.contains_key(&self.me)).unwrap_or(false);
+        let noted = self
+            .notes
+            .get(&lr)
+            .map(|m| m.contains_key(&self.me))
+            .unwrap_or(false);
         if silent > SILENT && still > SILENT && now - self.lease_seen < 6.0 && !noted {
             let s = sign(&self.sk, &[json!("unreach"), json!(self.lease_rev)]);
-            self.notes.entry(lr).or_default().insert(self.me.clone(), s.clone());
+            self.notes
+                .entry(lr)
+                .or_default()
+                .insert(self.me.clone(), s.clone());
             self.cast(json!({"k": "NOTE", "lease": self.lease_rev, "sig": s}));
         }
         let released = l.get("released").and_then(Value::as_bool).unwrap_or(false);
@@ -1301,7 +1714,9 @@ impl Daemon {
         for (c, _) in keep {
             let after_ok = match &c.after {
                 None => true,
-                Some(a) => self.landed.contains_key(a) || self.tombs.contains_key(a) || have.contains(a),
+                Some(a) => {
+                    self.landed.contains_key(a) || self.tombs.contains_key(a) || have.contains(a)
+                }
             };
             if self.landed.contains_key(&c.cid) || self.tombs.contains_key(&c.cid) || !after_ok {
                 continue;
@@ -1326,7 +1741,11 @@ impl Daemon {
         let wts = wt.to_string_lossy().to_string();
         self.git.run_o(
             &["read-tree", "--reset", "-u", tree],
-            &Opt { index: Some(&idx), env: &[("GIT_WORK_TREE", &wts)], ..Default::default() },
+            &Opt {
+                index: Some(&idx),
+                env: &[("GIT_WORK_TREE", &wts)],
+                ..Default::default()
+            },
         )?;
         let mut c = if cfg!(windows) {
             let mut c = std::process::Command::new("cmd");
@@ -1350,9 +1769,17 @@ impl Daemon {
         match rx.recv_timeout(Duration::from_secs(600)) {
             Ok(Ok(o)) if o.status.success() => Ok(None),
             Ok(Ok(o)) => {
-                let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
                 let t = tail(text.trim(), 500);
-                Ok(Some(if t.is_empty() { format!("exit code {}", o.status.code().unwrap_or(-1)) } else { t }))
+                Ok(Some(if t.is_empty() {
+                    format!("exit code {}", o.status.code().unwrap_or(-1))
+                } else {
+                    t
+                }))
             }
             Ok(Err(e)) => Ok(Some(e.to_string())),
             Err(_) => Ok(Some("the check took over 10 minutes".into())),
@@ -1362,7 +1789,12 @@ impl Daemon {
     /// Accept what fits on main plus the draft; tell authors at once about
     /// what does not.
     pub fn draft_step(&mut self) -> Res<()> {
-        if self.acc.iter().any(|(c, _)| self.tombs.contains_key(&c.cid)) && !self.pushing {
+        if self
+            .acc
+            .iter()
+            .any(|(c, _)| self.tombs.contains_key(&c.cid))
+            && !self.pushing
+        {
             self.redraft()?;
         }
         let (mut changed, mut more) = (false, true);
@@ -1371,7 +1803,11 @@ impl Daemon {
             let mut have: HashSet<String> = self.acc.iter().map(|(c, _)| c.cid.clone()).collect();
             let mut newest: HashMap<String, Change> = HashMap::new();
             for ((cid, v), c) in &self.pool {
-                if !have.contains(cid) && !self.landed.contains_key(cid) && !self.tombs.contains_key(cid) && *v >= newest.get(cid).map(|x| x.v).unwrap_or(c.v) {
+                if !have.contains(cid)
+                    && !self.landed.contains_key(cid)
+                    && !self.tombs.contains_key(cid)
+                    && *v >= newest.get(cid).map(|x| x.v).unwrap_or(c.v)
+                {
                     newest.insert(cid.clone(), c.clone());
                 }
             }
@@ -1379,12 +1815,18 @@ impl Daemon {
             list.sort_by(|a, b| {
                 let fa = self.first.get(&a.cid).copied().unwrap_or(0.0);
                 let fb = self.first.get(&b.cid).copied().unwrap_or(0.0);
-                fa.partial_cmp(&fb).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cid.cmp(&b.cid))
+                fa.partial_cmp(&fb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.cid.cmp(&b.cid))
             });
             for c in list {
                 let after_ok = match &c.after {
                     None => true,
-                    Some(a) => have.contains(a) || self.landed.contains_key(a) || self.tombs.contains_key(a),
+                    Some(a) => {
+                        have.contains(a)
+                            || self.landed.contains_key(a)
+                            || self.tombs.contains_key(a)
+                    }
                 };
                 if !after_ok {
                     continue;
@@ -1454,7 +1896,11 @@ impl Daemon {
             .iter()
             .map(|k| {
                 let v = self.git.config(&format!("user.{k}"));
-                if v.is_empty() { self.me.clone() } else { v }
+                if v.is_empty() {
+                    self.me.clone()
+                } else {
+                    v
+                }
             })
             .collect();
         for (c, tree) in &batch {
@@ -1463,7 +1909,10 @@ impl Daemon {
                 "after": c.after, "time": c.time, "sig": c.sig, "patch_sha": c.patch_sha(),
             });
             let mut t = json!({"c": meta, "seq": self.me, "term": term});
-            let ssig = sign(&self.sk, &[json!("commit"), json!(parent), json!(tree), t.clone()]);
+            let ssig = sign(
+                &self.sk,
+                &[json!("commit"), json!(parent), json!(tree), t.clone()],
+            );
             t["seq_sig"] = json!(ssig);
             let date = format!("{} +0000", c.time);
             let env = [
@@ -1474,20 +1923,40 @@ impl Daemon {
                 ("GIT_COMMITTER_EMAIL", me_who[1].as_str()),
             ];
             let m = c.msg.trim();
-            let msg = format!("{}\n\nClan-Sync: {}\n", if m.is_empty() { "change" } else { m }, pyjson::dumps(&t));
+            let msg = format!(
+                "{}\n\nClan-Sync: {}\n",
+                if m.is_empty() { "change" } else { m },
+                pyjson::dumps(&t)
+            );
             parent = self.git.commit(tree, &msg, &[&parent], Some(&env))?;
         }
-        let note = self.git.note(&self.lease_note(term, false, json!([])), &[])?;
+        let note = self
+            .git
+            .note(&self.lease_note(term, false, json!([])), &[])?;
         let old = self.main.clone().unwrap_or_default();
         self.spend();
         let (git, tx, branch) = (self.git.clone(), self.ev_tx.clone(), self.branch.clone());
         let sent = self.now();
         let job = move || {
             let rf = format!("refs/heads/{branch}");
-            let err = push(&git, &[format!("{parent}:{rf}"), format!("{note}:{R_LEASE}")], &[(rf.as_str(), Some(old.as_str())), (R_LEASE, l_old.as_deref())])
-                .err()
-                .map(|e| e.to_string());
-            Ev::Landed { parent, note, old, l_old, sent, err }
+            let err = push(
+                &git,
+                &[format!("{parent}:{rf}"), format!("{note}:{R_LEASE}")],
+                &[
+                    (rf.as_str(), Some(old.as_str())),
+                    (R_LEASE, l_old.as_deref()),
+                ],
+            )
+            .err()
+            .map(|e| e.to_string());
+            Ev::Landed {
+                parent,
+                note,
+                old,
+                l_old,
+                sent,
+                err,
+            }
         };
         if wait {
             let ev = job();
@@ -1500,7 +1969,15 @@ impl Daemon {
         Ok(())
     }
 
-    fn landed_pushed(&mut self, parent: String, note: String, old: String, l_old: Option<String>, sent: f64, e: Option<String>) -> Res<()> {
+    fn landed_pushed(
+        &mut self,
+        parent: String,
+        note: String,
+        old: String,
+        l_old: Option<String>,
+        sent: f64,
+        e: Option<String>,
+    ) -> Res<()> {
         self.pushing = false;
         if let Some(e) = e {
             self.push_failed(&e);
@@ -1515,7 +1992,8 @@ impl Daemon {
             self.see_lease(Some(note), l);
         }
         if self.main.as_deref() == Some(old.as_str()) {
-            self.git.run(&["update-ref", &format!("{LOCAL}main"), &parent])?;
+            self.git
+                .run(&["update-ref", &format!("{LOCAL}main"), &parent])?;
             self.audit(Some(&old), &parent)?;
             self.main = Some(parent.clone());
             self.dirty_main = true;
@@ -1556,14 +2034,28 @@ impl Daemon {
     }
 
     fn on_reject(&mut self, m: &Value) -> Res<()> {
-        let (cid, v) = (m["cid"].as_str().unwrap_or(""), m["v"].as_i64().unwrap_or(-1));
+        let (cid, v) = (
+            m["cid"].as_str().unwrap_or(""),
+            m["v"].as_i64().unwrap_or(-1),
+        );
         let names: Vec<String> = self.folders.keys().cloned().collect();
         for n in names {
-            let pos = self.folders[&n].pending.iter().position(|c| c.cid == cid && c.v == v);
+            let pos = self.folders[&n]
+                .pending
+                .iter()
+                .position(|c| c.cid == cid && c.v == v);
             if let Some(i) = pos {
-                let check = m.get("check").filter(|c| !c.is_null() && c.as_str() != Some(""));
+                let check = m
+                    .get("check")
+                    .filter(|c| !c.is_null() && c.as_str() != Some(""));
                 if let Some(chk) = check {
-                    let text: String = chk.as_str().map(String::from).unwrap_or_else(|| chk.to_string()).chars().take(500).collect();
+                    let text: String = chk
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| chk.to_string())
+                        .chars()
+                        .take(500)
+                        .collect();
                     self.drop_changes(&n, i, &format!("the check failed:\n{text}\n"))?;
                 } else {
                     let bump: HashSet<String> = [cid.to_string()].into();
@@ -1581,14 +2073,22 @@ impl Daemon {
         let now = self.now();
         let lead = self.lease.as_ref().map(|l| lleader(l).to_string());
         let lterm_ = self.lease.as_ref().map(lterm);
-        let mterm = || m.get("term").and_then(Value::as_i64).ok_or_else(|| key("term"));
+        let mterm = || {
+            m.get("term")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| key("term"))
+        };
         match k {
             "SUBMIT" => {
                 let c = m.get("c").ok_or_else(|| key("c"))?;
                 self.take_change(c);
             }
             "TOMB" => {
-                let t = m.get("tombs").and_then(Value::as_object).ok_or_else(|| key("tombs"))?.clone();
+                let t = m
+                    .get("tombs")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| key("tombs"))?
+                    .clone();
                 self.take_tombs(src, &t);
             }
             "HB" => {
@@ -1606,23 +2106,43 @@ impl Daemon {
             }
             "NOTE" => {
                 let lease = m.get("lease").ok_or_else(|| key("lease"))?;
-                let sig = m.get("sig").and_then(Value::as_str).ok_or_else(|| key("sig"))?;
+                let sig = m
+                    .get("sig")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| key("sig"))?;
                 let k = self.member_key(src).ok_or_else(|| key(src))?;
                 if verify(&k, sig, &[json!("unreach"), lease.clone()]) {
                     let lk = lease.as_str().unwrap_or("").to_string();
-                    self.notes.entry(lk).or_default().insert(src.to_string(), sig.to_string());
+                    self.notes
+                        .entry(lk)
+                        .or_default()
+                        .insert(src.to_string(), sig.to_string());
                 }
             }
             "DRAFT" => {
                 let t = mterm()?;
                 if lead.as_deref() == Some(src) && Some(t) == lterm_ {
-                    let items = m.get("items").and_then(Value::as_array).ok_or_else(|| key("items"))?;
+                    let items = m
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| key("items"))?;
                     let items: Vec<(String, i64)> = items
                         .iter()
-                        .map(|x| (x[0].as_str().unwrap_or("").to_string(), x[1].as_i64().unwrap_or(0)))
+                        .map(|x| {
+                            (
+                                x[0].as_str().unwrap_or("").to_string(),
+                                x[1].as_i64().unwrap_or(0),
+                            )
+                        })
                         .collect();
                     let base = m.get("base").and_then(Value::as_str).map(String::from);
-                    let mut d = Draft { base: base.clone(), items, tree: None, at: now, want: m.get("want").and_then(Value::as_str).map(String::from) };
+                    let mut d = Draft {
+                        base: base.clone(),
+                        items,
+                        tree: None,
+                        at: now,
+                        want: m.get("want").and_then(Value::as_str).map(String::from),
+                    };
                     if base == self.main {
                         if self.draft.base == base && !self.draft.items.is_empty() {
                             d.at = self.draft.at;
@@ -1646,7 +2166,12 @@ impl Daemon {
                     .and_then(Value::as_array)
                     .ok_or_else(|| key("have"))?
                     .iter()
-                    .map(|x| (x[0].as_str().unwrap_or("").to_string(), x[1].as_i64().unwrap_or(0)))
+                    .map(|x| {
+                        (
+                            x[0].as_str().unwrap_or("").to_string(),
+                            x[1].as_i64().unwrap_or(0),
+                        )
+                    })
                     .collect();
                 let send: Vec<Value> = self
                     .pool
@@ -1667,14 +2192,19 @@ impl Daemon {
                 let mine: serde_json::Map<String, Value> = self
                     .tombs
                     .iter()
-                    .filter(|(c, _)| c.split(':').next() == Some(self.me.as_str()) && !theirs.contains(c.as_str()))
+                    .filter(|(c, _)| {
+                        c.split(':').next() == Some(self.me.as_str())
+                            && !theirs.contains(c.as_str())
+                    })
                     .map(|(c, s)| (c.clone(), json!(s)))
                     .collect();
                 if !mine.is_empty() {
                     self.tell(src, json!({"k": "TOMB", "tombs": mine}));
                 }
                 let their_term = mterm()?;
-                if m.get("main").and_then(Value::as_str) != self.main.as_deref() || their_term > lterm_.unwrap_or(0) {
+                if m.get("main").and_then(Value::as_str) != self.main.as_deref()
+                    || their_term > lterm_.unwrap_or(0)
+                {
                     self.poll_soon();
                 }
                 if self.role == Role::S {
@@ -1697,7 +2227,9 @@ impl Daemon {
         self.again = false;
         let (git, tx, branch) = (self.git.clone(), self.ev_tx.clone(), self.branch.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Ev::Fetched(fetch(&git, &branch).err().map(|e| e.to_string())));
+            let _ = tx.send(Ev::Fetched(
+                fetch(&git, &branch).err().map(|e| e.to_string()),
+            ));
         });
     }
 
@@ -1706,7 +2238,10 @@ impl Daemon {
         match e {
             Some(e) => {
                 let k: String = tail(&e, 80);
-                self.once(format!("fetch|{k}"), format!("cannot reach git: {}", tail(&e, 200)));
+                self.once(
+                    format!("fetch|{k}"),
+                    format!("cannot reach git: {}", tail(&e, 200)),
+                );
             }
             None => {
                 self.last_git = self.now();
@@ -1723,14 +2258,28 @@ impl Daemon {
         if self.publishing {
             return Ok(());
         }
-        let near = self.lease.as_ref().map(|l| self.links.contains_key(lleader(l))).unwrap_or(false);
-        let acc = if self.main.is_some() { self.view()?.1 } else { HashSet::new() };
+        let near = self
+            .lease
+            .as_ref()
+            .map(|l| self.links.contains_key(lleader(l)))
+            .unwrap_or(false);
+        let acc = if self.main.is_some() {
+            self.view()?.1
+        } else {
+            HashSet::new()
+        };
         let pending = self.all_pending();
-        let due = pending
-            .iter()
-            .any(|c| !acc.contains(&c.cid) && now - self.seen_at.get(&c.cid).copied().unwrap_or(0.0) > if near { 30.0 } else { 10.0 });
+        let due = pending.iter().any(|c| {
+            !acc.contains(&c.cid)
+                && now - self.seen_at.get(&c.cid).copied().unwrap_or(0.0)
+                    > if near { 30.0 } else { 10.0 }
+        });
         let prefix = format!("{}:", self.me);
-        let mut mine: Vec<&String> = self.tombs.keys().filter(|t| t.starts_with(&prefix)).collect();
+        let mut mine: Vec<&String> = self
+            .tombs
+            .keys()
+            .filter(|t| t.starts_with(&prefix))
+            .collect();
         mine.sort();
         let state = pyjson::h(&[
             Value::Array(pending.iter().map(|c| json!([c.cid, c.v])).collect()),
@@ -1739,17 +2288,39 @@ impl Daemon {
         if !due || Some(&state) == self.published.as_ref() {
             return Ok(());
         }
-        let tombs: serde_json::Map<String, Value> = self.tombs.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, v)| (k.clone(), json!(v))).collect();
-        let body = serde_json::to_vec(&json!({"changes": pending.iter().map(Change::wire_json).collect::<Vec<_>>(), "tombs": tombs}))?;
-        let blob = self.git.run_o(&["hash-object", "-w", "--stdin"], &Opt { inp: Some(&body), ..Default::default() })?;
-        let tree = self.git.run_o(&["mktree"], &Opt { inp: Some(format!("100644 blob {blob}\tbox.json\n").as_bytes()), ..Default::default() })?;
+        let tombs: serde_json::Map<String, Value> = self
+            .tombs
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect();
+        let body = serde_json::to_vec(
+            &json!({"changes": pending.iter().map(Change::wire_json).collect::<Vec<_>>(), "tombs": tombs}),
+        )?;
+        let blob = self.git.run_o(
+            &["hash-object", "-w", "--stdin"],
+            &Opt {
+                inp: Some(&body),
+                ..Default::default()
+            },
+        )?;
+        let tree = self.git.run_o(
+            &["mktree"],
+            &Opt {
+                inp: Some(format!("100644 blob {blob}\tbox.json\n").as_bytes()),
+                ..Default::default()
+            },
+        )?;
         let c = self.git.commit(&tree, "outbox", &[], None)?;
         let b = self.budget();
         self.box_at = now + if b != 0.0 { 60.0 / (b / 3.0) } else { 2.0 };
         self.publishing = true;
         let (git, tx, me) = (self.git.clone(), self.ev_tx.clone(), self.me.clone());
         std::thread::spawn(move || {
-            let err = git.run(&["push", "-q", "origin", &format!("+{c}:{R_BOX}{me}")]).err().map(|e| e.to_string());
+            let err = git
+                .run(&["push", "-q", "origin", &format!("+{c}:{R_BOX}{me}")])
+                .err()
+                .map(|e| e.to_string());
             let _ = tx.send(Ev::Published { state, err });
         });
         Ok(())
@@ -1773,11 +2344,15 @@ impl Daemon {
             let p = self.h.path(&format!("inbox/{n}"));
             let req = self.h.load(&format!("inbox/{n}"));
             let _ = std::fs::remove_file(&p);
-            let out = match req.ok_or_else(|| err("bad request")).and_then(|r| self.request(&r)) {
+            let out = match req
+                .ok_or_else(|| err("bad request"))
+                .and_then(|r| self.request(&r))
+            {
                 Ok(s) => json!({ "ok": s }),
                 Err(e) => json!({ "err": e.to_string() }),
             };
-            self.h.save(&format!("inbox/{}.out", &n[..n.len() - 5]), &out)?;
+            self.h
+                .save(&format!("inbox/{}.out", &n[..n.len() - 5]), &out)?;
         }
         if self.role == Role::S {
             self.draft_step()?;
@@ -1791,7 +2366,11 @@ impl Daemon {
                     continue;
                 }
                 if let Err(e) = self.auto(&n, now, a) {
-                    let what = if n.is_empty() { String::new() } else { format!(" from seat {n}") };
+                    let what = if n.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" from seat {n}")
+                    };
                     self.once(format!("auto|{n}|{e}"), format!("not submitted{what}: {e}"));
                 }
             }
@@ -1814,7 +2393,11 @@ impl Daemon {
             f.quiet = (None, 0.0);
             let files = self.fgit(seat)?.files(&synced, &tree)?;
             let shown: Vec<&str> = files.iter().take(4).map(String::as_str).collect();
-            let msg = format!("edit {}{}", shown.join(", "), if files.len() > 4 { " ..." } else { "" });
+            let msg = format!(
+                "edit {}{}",
+                shown.join(", "),
+                if files.len() > 4 { " ..." } else { "" }
+            );
             let agent = if seat.is_empty() { "auto" } else { seat };
             self.submit(seat, &msg, agent, false)?;
         }
@@ -1829,11 +2412,16 @@ impl Daemon {
             return self.seat_add(&s("name").unwrap_or_default(), s("path").as_deref());
         }
         if cmd == "seat_remove" {
-            return self.seat_remove(&s("name").unwrap_or_default(), req.get("force").and_then(Value::as_bool).unwrap_or(false));
+            return self.seat_remove(
+                &s("name").unwrap_or_default(),
+                req.get("force").and_then(Value::as_bool).unwrap_or(false),
+            );
         }
         let seat = self.folder_of(s("top").as_deref())?;
         if self.folders[&seat].stuck {
-            return fail(format!("seat {seat} has a hand-made git commit; see the clan sync run window"));
+            return fail(format!(
+                "seat {seat} has a hand-made git commit; see the clan sync run window"
+            ));
         }
         if cmd == "submit" {
             let (cid, files) = self.submit(
@@ -1843,7 +2431,11 @@ impl Daemon {
                 req.get("force").and_then(Value::as_bool).unwrap_or(false),
             )?;
             let shown: Vec<&str> = files.iter().take(8).map(String::as_str).collect();
-            return Ok(format!("submitted {cid} ({}{})", shown.join(", "), if files.len() > 8 { " ..." } else { "" }));
+            return Ok(format!(
+                "submitted {cid} ({}{})",
+                shown.join(", "),
+                if files.len() > 8 { " ..." } else { "" }
+            ));
         }
         self.resolve(&seat)
     }
@@ -1852,15 +2444,26 @@ impl Daemon {
 
     pub fn seat_add(&mut self, name: &str, path: Option<&str>) -> Res<String> {
         let top = self.git.top.to_string_lossy().to_string();
-        let taken: Vec<(String, String)> = self.folders.values().map(|f| (f.seat.clone(), f.path.clone())).collect();
+        let taken: Vec<(String, String)> = self
+            .folders
+            .values()
+            .map(|f| (f.seat.clone(), f.path.clone()))
+            .collect();
         let path = seat_path(&top, name, path, &taken)?;
         if let Some(parent) = Path::new(&path).parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let main = self.main.clone().ok_or_else(|| err("main is not known yet"))?;
-        self.git.run(&["worktree", "add", "-q", "--detach", &path, &main])?;
+        let main = self
+            .main
+            .clone()
+            .ok_or_else(|| err("main is not known yet"))?;
+        self.git
+            .run(&["worktree", "add", "-q", "--detach", &path, &main])?;
         let t = self.git.tree(&main)?;
-        self.folders.insert(name.to_string(), Folder::new(name, &path, vec![], Some(t), None));
+        self.folders.insert(
+            name.to_string(),
+            Folder::new(name, &path, vec![], Some(t), None),
+        );
         self.save()?;
         self.say(format!("seat {name} added at {path}"));
         self.sync_folder(name, &HashSet::new())?; // bring it up to the view, accepted changes included
@@ -1869,12 +2472,19 @@ impl Daemon {
 
     pub fn seat_remove(&mut self, name: &str, force: bool) -> Res<String> {
         if name.is_empty() || !self.folders.contains_key(name) {
-            return fail(if name.is_empty() { "the main folder is not a seat".to_string() } else { format!("no seat called {name:?}") });
+            return fail(if name.is_empty() {
+                "the main folder is not a seat".to_string()
+            } else {
+                format!("no seat called {name:?}")
+            });
         }
         let mut why = vec![];
         let n = self.folders[name].pending.len();
         if n > 0 {
-            why.push(format!("{n} open change{} not landed yet", if n > 1 { "s" } else { "" }));
+            why.push(format!(
+                "{n} open change{} not landed yet",
+                if n > 1 { "s" } else { "" }
+            ));
         }
         if self.folders[name].blocked.is_some() {
             why.push("it is paused on a conflict".to_string());
@@ -1891,15 +2501,24 @@ impl Daemon {
             }
         }
         if !why.is_empty() && !force {
-            return fail(format!("seat {name}: {}. Wait for it to land, or use --force to throw that work away", why.join("; ")));
+            return fail(format!(
+                "seat {name}: {}. Wait for it to land, or use --force to throw that work away",
+                why.join("; ")
+            ));
         }
-        let cids: Vec<String> = self.folders[name].pending.iter().map(|c| c.cid.clone()).collect();
+        let cids: Vec<String> = self.folders[name]
+            .pending
+            .iter()
+            .map(|c| c.cid.clone())
+            .collect();
         if !cids.is_empty() {
             self.bury(cids); // withdraw them; one already being landed may still land
         }
         let f = self.folders.shift_remove(name).expect("checked");
         self.save()?;
-        let (code, _) = self.git.run_ok(&["worktree", "remove", "--force", &f.path], &[0, 1, 128])?;
+        let (code, _) = self
+            .git
+            .run_ok(&["worktree", "remove", "--force", &f.path], &[0, 1, 128])?;
         if code != 0 {
             self.git.run(&["worktree", "prune"])?;
         }
@@ -1920,7 +2539,12 @@ impl Daemon {
             };
             peers.insert(n, json!(s));
         }
-        let open = |f: &Folder| -> Vec<Value> { f.pending.iter().map(|c| json!([c.cid, c.v, c.msg])).collect() };
+        let open = |f: &Folder| -> Vec<Value> {
+            f.pending
+                .iter()
+                .map(|c| json!([c.cid, c.v, c.msg]))
+                .collect()
+        };
         let seats: serde_json::Map<String, Value> = self
             .folders
             .iter()
@@ -1948,7 +2572,9 @@ impl Daemon {
         for (n, s) in peers {
             let s = s.as_str().unwrap_or("").to_string();
             let kind = s.split(',').next().unwrap_or("").to_string();
-            if (s.starts_with("direct") || s.starts_with("relayed")) && self.route_seen.get(&n) != Some(&kind) {
+            if (s.starts_with("direct") || s.starts_with("relayed"))
+                && self.route_seen.get(&n) != Some(&kind)
+            {
                 self.route_seen.insert(n.clone(), kind);
                 self.say(format!("{n}: {s}"));
             }
@@ -1964,7 +2590,11 @@ impl Daemon {
                     let kind = e.split(':').next().unwrap_or("Error").to_string();
                     self.once(
                         format!("msg|{name}|{kind}"),
-                        format!("ignored a bad message from {name} ({}: {})", kind, e.chars().take(120).collect::<String>()),
+                        format!(
+                            "ignored a bad message from {name} ({}: {})",
+                            kind,
+                            e.chars().take(120).collect::<String>()
+                        ),
                     );
                 }
                 Ok(())
@@ -1979,7 +2609,9 @@ impl Daemon {
                 if self.links.get(&name).map(|l| l.id) == Some(id) {
                     self.links.remove(&name);
                     if !self.stop {
-                        self.say(format!("lost the connection to {name}; working through git until it is back"));
+                        self.say(format!(
+                            "lost the connection to {name}; working through git until it is back"
+                        ));
                     }
                 }
                 Ok(())
@@ -1993,11 +2625,26 @@ impl Daemon {
                 Ok(())
             }
             Ev::Fetched(e) => self.fetched(e),
-            Ev::LeasePushed { note, old, new_term, release, take, sent, err } => {
+            Ev::LeasePushed {
+                note,
+                old,
+                new_term,
+                release,
+                take,
+                sent,
+                err,
+            } => {
                 self.lease_pushed(note, old, new_term, release, take, sent, err);
                 Ok(())
             }
-            Ev::Landed { parent, note, old, l_old, sent, err } => self.landed_pushed(parent, note, old, l_old, sent, err),
+            Ev::Landed {
+                parent,
+                note,
+                old,
+                l_old,
+                sent,
+                err,
+            } => self.landed_pushed(parent, note, old, l_old, sent, err),
             Ev::Published { state, err } => {
                 self.publishing = false;
                 match err {
@@ -2019,7 +2666,10 @@ impl Daemon {
 
     fn inbox_waiting(&self) -> bool {
         std::fs::read_dir(self.h.path("inbox"))
-            .map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().ends_with(".json")))
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .any(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            })
             .unwrap_or(false)
     }
 
@@ -2031,7 +2681,10 @@ impl Daemon {
             if left.is_zero() {
                 return;
             }
-            match self.ev_rx.recv_timeout(left.min(Duration::from_millis(100))) {
+            match self
+                .ev_rx
+                .recv_timeout(left.min(Duration::from_millis(100)))
+            {
                 Ok(ev) => {
                     self.handle(ev);
                     while let Ok(ev) = self.ev_rx.try_recv() {
@@ -2086,7 +2739,10 @@ impl Daemon {
     pub fn run(mut self) -> Res<()> {
         preflight(&self.git)?;
         let order = self.order().join(", ");
-        self.say(format!("session of {order}; you are {}; branch {}", self.me, self.branch));
+        self.say(format!(
+            "session of {order}; you are {}; branch {}",
+            self.me, self.branch
+        ));
         self.start_net()?;
         let r = self.main_loop();
         self.shutdown();
@@ -2106,7 +2762,10 @@ impl Daemon {
             let wall_gap = w - self.wall_last.unwrap_or(w);
             self.wall_last = Some(w);
             if gap.max(wall_gap) > 20.0 && self.a.check.is_none() {
-                self.say(format!("woke up after {:.0} s; checking git first", gap.max(wall_gap)));
+                self.say(format!(
+                    "woke up after {:.0} s; checking git first",
+                    gap.max(wall_gap)
+                ));
                 self.role = Role::W;
                 self.acc.clear();
                 self.lease_rev = None;
@@ -2129,7 +2788,12 @@ impl Daemon {
                     }
                 }
             }
-            let near = self.role == Role::S || self.lease.as_ref().map(|l| self.links.contains_key(lleader(l))).unwrap_or(false);
+            let near = self.role == Role::S
+                || self
+                    .lease
+                    .as_ref()
+                    .map(|l| self.links.contains_key(lleader(l)))
+                    .unwrap_or(false);
             if !self.fetching && (self.again || now - last_poll > if near { 10.0 } else { 5.0 }) {
                 last_poll = now;
                 self.start_fetch();
@@ -2147,7 +2811,9 @@ impl Daemon {
                     self.acc.clear();
                 } else if !self.pushing {
                     let tw = self.token_wait();
-                    if (!self.acc.is_empty() && tw <= 0.0) || (now - self.lease_ok > RENEW && now > self.pause) {
+                    if (!self.acc.is_empty() && tw <= 0.0)
+                        || (now - self.lease_ok > RENEW && now > self.pause)
+                    {
                         self.pushing = true;
                         let land = !self.acc.is_empty() && self.token_wait() <= 0.0;
                         if land {
@@ -2166,7 +2832,11 @@ impl Daemon {
             } else if self.last_git > 0.0 {
                 if self.lease_seen > 0.0 && self.consider_lease(now) {
                     self.taking = true;
-                    let take_over = self.lease.as_ref().map(|l| lleader(l) != self.me).unwrap_or(true);
+                    let take_over = self
+                        .lease
+                        .as_ref()
+                        .map(|l| lleader(l) != self.me)
+                        .unwrap_or(true);
                     let term = self.lease.as_ref().map(lterm).unwrap_or(0) + i64::from(take_over);
                     let seen = self.lease_rev.clone();
                     if !self.set_lease(term, seen, false, true, false) {
@@ -2188,7 +2858,11 @@ impl Daemon {
                 last_status = now;
                 self.write_status(now)?;
             }
-            let t = if self.again && !self.fetching { 0.05 } else { 1.0 };
+            let t = if self.again && !self.fetching {
+                0.05
+            } else {
+                1.0
+            };
             self.wait(t);
         }
         Ok(())
@@ -2250,13 +2924,24 @@ mod tests {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .expect("git runs");
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
     fn lines(edits: &[(usize, &str)]) -> String {
         (0..20)
-            .map(|i| edits.iter().find(|e| e.0 == i).map(|e| e.1.to_string()).unwrap_or(format!("line {i}")) + "\n")
+            .map(|i| {
+                edits
+                    .iter()
+                    .find(|e| e.0 == i)
+                    .map(|e| e.1.to_string())
+                    .unwrap_or(format!("line {i}"))
+                    + "\n"
+            })
             .collect()
     }
 
@@ -2290,20 +2975,44 @@ mod tests {
         }
         let h = Home::new(&clone).unwrap();
         let sk = SecretKey::from_bytes(&[5u8; 32]);
-        h.save("key.json", &json!({"secret": hex::encode(sk.to_bytes())})).unwrap();
+        h.save("key.json", &json!({"secret": hex::encode(sk.to_bytes())}))
+            .unwrap();
         let mut m = serde_json::Map::new();
         m.insert("me".into(), json!(pub_hex(&sk)));
-        m.insert("bo".into(), json!(pub_hex(&SecretKey::from_bytes(&[6u8; 32]))));
+        m.insert(
+            "bo".into(),
+            json!(pub_hex(&SecretKey::from_bytes(&[6u8; 32]))),
+        );
         let mut order = vec!["me", "bo"];
         if three {
-            m.insert("cy".into(), json!(pub_hex(&SecretKey::from_bytes(&[7u8; 32]))));
+            m.insert(
+                "cy".into(),
+                json!(pub_hex(&SecretKey::from_bytes(&[7u8; 32]))),
+            );
             order.push("cy");
         }
-        let s = signed_session(&sk, &json!({"n": 2, "id": "t", "branch": "main", "budget": 0, "members": m, "order": order}));
-        h.save("session.json", &json!({"me": "me", "rev": "0", "s": s})).unwrap();
-        let mut d = Daemon::new(h, RunArgs { auto: None, check: None, git_only: true }).unwrap();
+        let s = signed_session(
+            &sk,
+            &json!({"n": 2, "id": "t", "branch": "main", "budget": 0, "members": m, "order": order}),
+        );
+        h.save("session.json", &json!({"me": "me", "rev": "0", "s": s}))
+            .unwrap();
+        let mut d = Daemon::new(
+            h,
+            RunArgs {
+                auto: None,
+                check: None,
+                git_only: true,
+            },
+        )
+        .unwrap();
         d.main = Some(git(&clone, &["rev-parse", "HEAD"]));
-        Fix { _tmp: tmp, clone, other, d }
+        Fix {
+            _tmp: tmp,
+            clone,
+            other,
+            d,
+        }
     }
 
     fn lease(leader: &str, released: bool) -> Option<Value> {
@@ -2330,7 +3039,10 @@ mod tests {
         d.lease = lease("bo", true);
         d.order_override(&["bo", "me", "cy"]);
         d.lease_first = now - 0.5;
-        assert!(d.consider_lease(now), "next in order takes a released lease at once");
+        assert!(
+            d.consider_lease(now),
+            "next in order takes a released lease at once"
+        );
         d.order_override(&["bo", "cy", "me"]);
         assert!(!d.consider_lease(now), "second in order waits");
         d.lease_first = now - 2.5;
@@ -2352,7 +3064,10 @@ mod tests {
         d.notes.clear();
         assert!(!d.consider_lease(now), "only my own note so far");
         assert!(d.notes["r1"].contains_key("me"), "I noted it unreachable");
-        d.notes.get_mut("r1").unwrap().insert("cy".into(), "sig".into());
+        d.notes
+            .get_mut("r1")
+            .unwrap()
+            .insert("cy".into(), "sig".into());
         assert!(d.consider_lease(now));
         // paused after a failed push, or already taking: no
         d.pause = now + 10.0;
@@ -2379,13 +3094,31 @@ mod tests {
         assert!(d.token_wait() <= 0.001);
     }
 
-    fn change_on(d: &Daemon, base: &str, edits: &[(usize, &str)], msg: &str, after: Option<String>) -> Change {
+    fn change_on(
+        d: &Daemon,
+        base: &str,
+        edits: &[(usize, &str)],
+        msg: &str,
+        after: Option<String>,
+    ) -> Change {
         let g = &d.git;
         let blob = g
-            .run_o(&["hash-object", "-w", "--stdin"], &Opt { inp: Some(lines(edits).as_bytes()), ..Default::default() })
+            .run_o(
+                &["hash-object", "-w", "--stdin"],
+                &Opt {
+                    inp: Some(lines(edits).as_bytes()),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         let tree = g
-            .run_o(&["mktree"], &Opt { inp: Some(format!("100644 blob {blob}\tapp.txt\n").as_bytes()), ..Default::default() })
+            .run_o(
+                &["mktree"],
+                &Opt {
+                    inp: Some(format!("100644 blob {blob}\tapp.txt\n").as_bytes()),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         d.make(base, &tree, msg, "", None, 1, after).unwrap()
     }
@@ -2396,7 +3129,13 @@ mod tests {
         let d = &mut f.d;
         let base = d.main_tree().unwrap();
         let c1 = change_on(d, &base, &[(1, "one")], "first", None);
-        let c2 = change_on(d, c1.tree.as_ref().unwrap(), &[(1, "one"), (2, "two")], "second", Some(c1.cid.clone()));
+        let c2 = change_on(
+            d,
+            c1.tree.as_ref().unwrap(),
+            &[(1, "one"), (2, "two")],
+            "second",
+            Some(c1.cid.clone()),
+        );
         let c3 = change_on(d, &base, &[(1, "clash")], "clash", None);
         let now = d.now();
         for (c, seen) in [(&c2, now - 3.0), (&c3, now - 2.0), (&c1, now - 1.0)] {
@@ -2422,11 +3161,18 @@ mod tests {
         d.pushing = true;
         d.land(true).unwrap();
         assert!(!d.pushing);
-        assert!(d.landed.contains_key(&c1.cid) && d.landed.contains_key(&c2.cid), "{:?}", d.said);
+        assert!(
+            d.landed.contains_key(&c1.cid) && d.landed.contains_key(&c2.cid),
+            "{:?}",
+            d.said
+        );
         assert!(d.acc.is_empty() && d.pool.is_empty());
         let fetched = git(&f.clone, &["ls-remote", "origin", "refs/heads/main"]);
         assert!(fetched.starts_with(d.main.as_deref().unwrap()));
-        let msg = git(&f.clone, &["log", "-1", "--format=%B", d.main.as_deref().unwrap()]);
+        let msg = git(
+            &f.clone,
+            &["log", "-1", "--format=%B", d.main.as_deref().unwrap()],
+        );
         assert!(msg.starts_with("second\n\nClan-Sync: {\"c\": {"), "{msg}");
         // a second daemon would accept these commits: audit them from scratch
         d.landed.clear();
@@ -2461,7 +3207,11 @@ mod tests {
         let t = other.tree.clone().unwrap();
         d.acc = vec![(other, t)];
         d.sync_folder("", &HashSet::new()).unwrap();
-        assert_eq!(d.folders[""].pending.len(), 1, "not taken back while a draft is pending");
+        assert_eq!(
+            d.folders[""].pending.len(),
+            1,
+            "not taken back while a draft is pending"
+        );
 
         // once it is on main, take it back; the files stay mine, the folder pauses
         d.role = Role::W;
@@ -2470,17 +3220,37 @@ mod tests {
         d.sync_folder("", &HashSet::new()).unwrap();
         assert!(d.folders[""].pending.is_empty());
         assert!(d.tombs.contains_key(&c.cid));
-        assert!(d.said.iter().any(|s| s.starts_with(&format!("TAKEN BACK {}", c.cid))), "{:?}", d.said);
-        assert!(d.said.iter().any(|s| s.starts_with("PAUSED: a teammate changed the same lines")), "{:?}", d.said);
+        assert!(
+            d.said
+                .iter()
+                .any(|s| s.starts_with(&format!("TAKEN BACK {}", c.cid))),
+            "{:?}",
+            d.said
+        );
+        assert!(
+            d.said
+                .iter()
+                .any(|s| s.starts_with("PAUSED: a teammate changed the same lines")),
+            "{:?}",
+            d.said
+        );
         assert_eq!(d.folders[""].blocked, Some(vec!["app.txt".to_string()]));
-        assert!(std::fs::read_to_string(f.clone.join("app.txt")).unwrap().contains("mine\n"));
+        assert!(std::fs::read_to_string(f.clone.join("app.txt"))
+            .unwrap()
+            .contains("mine\n"));
         let e = d.submit("", "again", "", false).unwrap_err().to_string();
         assert!(e.contains("Run: clan sync resolve"), "{e}");
         // resolve puts conflict markers in the file
         let out = d.resolve("").unwrap();
-        assert!(out.starts_with("Conflict markers (<<<<<<<) are now in: app.txt"), "{out}");
+        assert!(
+            out.starts_with("Conflict markers (<<<<<<<) are now in: app.txt"),
+            "{out}"
+        );
         let text = std::fs::read_to_string(f.clone.join("app.txt")).unwrap();
-        assert!(text.contains("<<<<<<<") && text.contains("mine") && text.contains("theirs"), "{text}");
+        assert!(
+            text.contains("<<<<<<<") && text.contains("mine") && text.contains("theirs"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2504,7 +3274,9 @@ mod tests {
         let r3 = d.git.note(&s3, &[&r2]).unwrap();
         let s4 = next(&s3, 4, "eve", &eve, &cy);
         let r4 = d.git.note(&s4, &[&r3]).unwrap();
-        let got = d.session_chain(&r4).expect("a chain of member signatures is accepted");
+        let got = d
+            .session_chain(&r4)
+            .expect("a chain of member signatures is accepted");
         assert_eq!(got["n"], json!(4));
         // eve, not a member, writes a list of her own on top of the n=2 one
         let forged = next(&s2, 3, "eve", &eve, &eve);
@@ -2528,19 +3300,38 @@ mod tests {
         let taken = vec![(String::new(), top_s.clone())];
         let p = seat_path(&top_s, "w1", None, &taken).unwrap();
         assert_eq!(PathBuf::from(&p), tmp.path().join("repo.seats").join("w1"));
-        assert!(seat_path(&top_s, "W1", None, &taken).unwrap_err().to_string().contains("lower-case"));
+        assert!(seat_path(&top_s, "W1", None, &taken)
+            .unwrap_err()
+            .to_string()
+            .contains("lower-case"));
         let inside = top.join("sub").to_string_lossy().to_string();
-        let e = seat_path(&top_s, "w1", Some(&inside), &taken).unwrap_err().to_string();
-        assert!(e.contains("overlaps your folder") && e.contains("outside the main one"), "{e}");
+        let e = seat_path(&top_s, "w1", Some(&inside), &taken)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("overlaps your folder") && e.contains("outside the main one"),
+            "{e}"
+        );
         let mut taken2 = taken.clone();
         taken2.push(("w1".into(), p.clone()));
-        assert!(seat_path(&top_s, "w1", None, &taken2).unwrap_err().to_string().contains("already exists, at"));
-        let nested = PathBuf::from(&p).join("deeper").to_string_lossy().to_string();
-        assert!(seat_path(&top_s, "w2", Some(&nested), &taken2).unwrap_err().to_string().contains("overlaps seat w1"));
+        assert!(seat_path(&top_s, "w1", None, &taken2)
+            .unwrap_err()
+            .to_string()
+            .contains("already exists, at"));
+        let nested = PathBuf::from(&p)
+            .join("deeper")
+            .to_string_lossy()
+            .to_string();
+        assert!(seat_path(&top_s, "w2", Some(&nested), &taken2)
+            .unwrap_err()
+            .to_string()
+            .contains("overlaps seat w1"));
         let full = tmp.path().join("full");
         std::fs::create_dir_all(&full).unwrap();
         std::fs::write(full.join("x"), "x").unwrap();
-        let e = seat_path(&top_s, "w2", Some(&full.to_string_lossy()), &taken2).unwrap_err().to_string();
+        let e = seat_path(&top_s, "w2", Some(&full.to_string_lossy()), &taken2)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("already exists and is not empty"), "{e}");
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();

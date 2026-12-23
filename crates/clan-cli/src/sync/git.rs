@@ -46,7 +46,12 @@ fn realpath(p: &Path) -> PathBuf {
 impl Git {
     pub fn new(cwd: &Path, snap: &str) -> Res<Git> {
         let r = Command::new("git")
-            .args(["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"])
+            .args([
+                "rev-parse",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--git-common-dir",
+            ])
             .current_dir(cwd)
             .stdin(Stdio::null())
             .output();
@@ -68,7 +73,8 @@ impl Git {
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-            let _ = std::fs::set_permissions(dir.join("inbox"), std::fs::Permissions::from_mode(0o700));
+            let _ =
+                std::fs::set_permissions(dir.join("inbox"), std::fs::Permissions::from_mode(0o700));
         }
         Ok(Git {
             top: PathBuf::from(top),
@@ -94,11 +100,18 @@ impl Git {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
-        .stdin(if o.inp.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if o.inp.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
         if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-            cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10");
+            cmd.env(
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o ConnectTimeout=10",
+            );
         }
         for (k, v) in o.env {
             cmd.env(k, v);
@@ -107,7 +120,9 @@ impl Git {
             cmd.env("GIT_INDEX_FILE", i);
         }
         let name = args.first().copied().unwrap_or("");
-        let mut child = cmd.spawn().map_err(|e| super::err(format!("git {name}: {e}")))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| super::err(format!("git {name}: {e}")))?;
         let writer = o.inp.map(|b| {
             let mut stdin = child.stdin.take().expect("piped stdin");
             let b = b.to_vec();
@@ -165,7 +180,13 @@ impl Git {
 
     /// Run git accepting the exit codes in `ok`; (code, trimmed stdout).
     pub fn run_ok(&self, args: &[&str], ok: &[i32]) -> Res<(i32, String)> {
-        let (c, o) = self.exec(args, &Opt { ok, ..Default::default() })?;
+        let (c, o) = self.exec(
+            args,
+            &Opt {
+                ok,
+                ..Default::default()
+            },
+        )?;
         Ok((c, text(&o)))
     }
 
@@ -181,12 +202,17 @@ impl Git {
     }
 
     pub fn is_ancestor(&self, a: &str, b: &str) -> bool {
-        matches!(self.run_ok(&["merge-base", "--is-ancestor", a, b], &[0, 1, 128]), Ok((0, _)))
+        matches!(
+            self.run_ok(&["merge-base", "--is-ancestor", a, b], &[0, 1, 128]),
+            Ok((0, _))
+        )
     }
 
     /// `git config user.<k>`, or the empty string.
     pub fn config(&self, key: &str) -> String {
-        self.run_ok(&["config", key], &[0, 1]).map(|x| x.1).unwrap_or_default()
+        self.run_ok(&["config", key], &[0, 1])
+            .map(|x| x.1)
+            .unwrap_or_default()
     }
 
     pub fn tmp_index(&self) -> PathBuf {
@@ -198,7 +224,10 @@ impl Git {
     /// (tree of the working folder without ignored files, its index file).
     pub fn snapshot(&self) -> Res<(String, PathBuf)> {
         let idx = self.dir.join(&self.snap);
-        let o = Opt { index: Some(&idx), ..Default::default() };
+        let o = Opt {
+            index: Some(&idx),
+            ..Default::default()
+        };
         self.run_o(&["add", "-A", "."], &o)?;
         Ok((self.run_o(&["write-tree"], &o)?, idx))
     }
@@ -207,8 +236,16 @@ impl Git {
         Ok(self
             .exec(
                 &[
-                    "diff-tree", "-r", "-p", "--binary", "--full-index", "--no-renames",
-                    "--no-ext-diff", "--no-textconv", a, b,
+                    "diff-tree",
+                    "-r",
+                    "-p",
+                    "--binary",
+                    "--full-index",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    a,
+                    b,
                 ],
                 &Opt::default(),
             )?
@@ -217,18 +254,30 @@ impl Git {
 
     pub fn files(&self, a: &str, b: &str) -> Res<Vec<String>> {
         let out = self.run(&["diff-tree", "-r", "--name-only", "--no-renames", "-z", a, b])?;
-        Ok(out.split('\0').filter(|f| !f.is_empty()).map(String::from).collect())
+        Ok(out
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(String::from)
+            .collect())
     }
 
     /// tree + patch -> new tree, or None if it does not fit.
     pub fn apply(&self, tree: &str, patch: &[u8]) -> Option<String> {
         let idx = self.tmp_index();
         let r = (|| -> Res<Option<String>> {
-            let o = Opt { index: Some(&idx), ..Default::default() };
+            let o = Opt {
+                index: Some(&idx),
+                ..Default::default()
+            };
             self.run_o(&["read-tree", tree], &o)?;
             let (code, _) = self.exec(
                 &["apply", "--cached", "--3way", "--whitespace=nowarn", "-"],
-                &Opt { inp: Some(patch), index: Some(&idx), ok: &[0, 1, 128], ..Default::default() },
+                &Opt {
+                    inp: Some(patch),
+                    index: Some(&idx),
+                    ok: &[0, 1, 128],
+                    ..Default::default()
+                },
             )?;
             if code == 0 {
                 Ok(Some(self.run_o(&["write-tree"], &o)?))
@@ -236,13 +285,22 @@ impl Git {
                 Ok(None)
             }
         })();
-        for p in [idx.clone(), PathBuf::from(format!("{}.lock", idx.display()))] {
+        for p in [
+            idx.clone(),
+            PathBuf::from(format!("{}.lock", idx.display())),
+        ] {
             let _ = std::fs::remove_file(p);
         }
         r.ok().flatten()
     }
 
-    pub fn commit(&self, tree: &str, msg: &str, parents: &[&str], env: Option<&[(&str, &str)]>) -> Res<String> {
+    pub fn commit(
+        &self,
+        tree: &str,
+        msg: &str,
+        parents: &[&str],
+        env: Option<&[(&str, &str)]>,
+    ) -> Res<String> {
         const ID: &[(&str, &str)] = &[
             ("GIT_AUTHOR_NAME", "clansync"),
             ("GIT_AUTHOR_EMAIL", "clansync@localhost"),
@@ -256,7 +314,14 @@ impl Git {
             args.push("-p");
             args.push(p);
         }
-        self.run_o(&args, &Opt { inp: Some(msg.as_bytes()), env: env.unwrap_or(ID), ..Default::default() })
+        self.run_o(
+            &args,
+            &Opt {
+                inp: Some(msg.as_bytes()),
+                env: env.unwrap_or(ID),
+                ..Default::default()
+            },
+        )
     }
 
     /// Three-way merge of trees -> (tree, conflicted files). On conflict the
@@ -272,13 +337,25 @@ impl Git {
         let o = self.commit(ours, "yours", &[&b], None)?;
         let t = self.commit(theirs, "team", &[&b], None)?;
         let (code, out) = self.run_ok(
-            &["merge-tree", "--write-tree", "--name-only", "--no-messages", &o, &t],
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                &o,
+                &t,
+            ],
             &[0, 1],
         )?;
         let mut lines = out.split('\n');
         let tree = lines.next().unwrap_or("").to_string();
         let bad: Vec<String> = if code != 0 {
-            lines.filter(|x| !x.is_empty()).map(String::from).collect::<BTreeSet<_>>().into_iter().collect()
+            lines
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
         } else {
             vec![]
         };
@@ -287,7 +364,13 @@ impl Git {
 
     /// A commit whose message is the JSON of `obj` (sessions, leases).
     pub fn note(&self, obj: &Value, parents: &[&str]) -> Res<String> {
-        self.run_o(&["hash-object", "-t", "tree", "-w", "--stdin"], &Opt { inp: Some(b""), ..Default::default() })?;
+        self.run_o(
+            &["hash-object", "-t", "tree", "-w", "--stdin"],
+            &Opt {
+                inp: Some(b""),
+                ..Default::default()
+            },
+        )?;
         self.commit(EMPTY_TREE, &pyjson::dumps(obj), parents, None)
     }
 
