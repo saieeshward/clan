@@ -6,7 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-rust-version.workspace = true
+# iroh, for `clan sync`, needs 1.91.
+rust-version = "1.91"
 keywords.workspace = true
 categories.workspace = true
 
@@ -21,3 +22,23 @@ anyhow.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 tempfile.workspace = true
+serde.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+# `clan sync` (feature "sync"): iroh 1.7 is the version inside Python
+# clansync's iroh==2.0.0 bindings, so both speak the same wire protocol.
+iroh = { version = "~1.7", optional = true }
+iroh-tickets = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "signal", "macros"], optional = true }
+flate2 = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
+hex = { version = "0.4", optional = true }
+getrandom = { version = "0.3", optional = true }
+indexmap = { version = "2", features = ["serde"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[features]
+default = ["sync"]
+sync = ["dep:iroh", "dep:iroh-tickets", "dep:tokio", "dep:flate2", "dep:base64", "dep:hex", "dep:getrandom", "dep:indexmap", "dep:libc"]
