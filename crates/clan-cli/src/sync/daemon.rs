@@ -788,13 +788,7 @@ impl Daemon {
         self.last_git = self.now();
         let rev = self.git.rev(&format!("{LOCAL}r/session"));
         if let Some(rev) = rev.filter(|r| *r != self.srev) {
-            let s = self.git.read_note(&rev).unwrap_or(Value::Null);
-            let linear = self.git.is_ancestor(&self.srev, &rev);
-            if linear
-                && session_ok(&s, &self.member_keys())
-                && s["id"] == self.s["id"]
-                && s["n"].as_i64().unwrap_or(0) > self.s["n"].as_i64().unwrap_or(0)
-            {
+            if let Some(s) = self.session_chain(&rev) {
                 let old: HashSet<String> = members(&self.s).into_iter().map(|x| x.0).collect();
                 let new: Vec<String> = members(&s).into_iter().map(|x| x.0).filter(|n| !old.contains(n)).collect();
                 self.s = s.clone();
@@ -868,6 +862,30 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// The member list at `rev`, if every note from mine to it was signed by
+    /// a member of the list before it. Python clansync checks only the newest
+    /// note against the members it knows, so a member who missed one join
+    /// rejects the next one if the newcomer signed it; walking the chain
+    /// accepts that and still refuses anything a non-member signed.
+    pub fn session_chain(&self, rev: &str) -> Option<Value> {
+        if !self.git.is_ancestor(&self.srev, rev) {
+            return None;
+        }
+        let out = self.git.run(&["rev-list", "--reverse", "--first-parent", &format!("{}..{rev}", self.srev)]).ok()?;
+        let (mut known, mut n, mut last) = (self.member_keys(), self.s["n"].as_i64().unwrap_or(0), None);
+        for c in out.lines().filter(|l| !l.is_empty()) {
+            let s = self.git.read_note(c)?;
+            let sn = s["n"].as_i64().unwrap_or(0);
+            if !session_ok(&s, &known) || s["id"] != self.s["id"] || sn <= n {
+                return None;
+            }
+            known = members(&s).into_iter().map(|x| x.1).collect();
+            n = sn;
+            last = Some(s);
+        }
+        last
     }
 
     pub fn audit(&mut self, old: Option<&str>, new: &str) -> Res<()> {
@@ -2463,6 +2481,42 @@ mod tests {
         assert!(out.starts_with("Conflict markers (<<<<<<<) are now in: app.txt"), "{out}");
         let text = std::fs::read_to_string(f.clone.join("app.txt")).unwrap();
         assert!(text.contains("<<<<<<<") && text.contains("mine") && text.contains("theirs"), "{text}");
+    }
+
+    #[test]
+    fn member_list_changes_must_chain_from_known_members() {
+        let mut f = fixture(false);
+        let d = &mut f.d;
+        let me = SecretKey::from_bytes(&[5u8; 32]);
+        let cy = SecretKey::from_bytes(&[7u8; 32]);
+        let eve = SecretKey::from_bytes(&[8u8; 32]);
+        let s2 = d.s.clone();
+        let r2 = d.git.note(&s2, &[]).unwrap();
+        d.srev = r2.clone();
+        let next = |s: &Value, n: i64, name: &str, key: &SecretKey, by: &SecretKey| {
+            let mut x = s.clone();
+            x["n"] = json!(n);
+            x["members"][name] = json!(pub_hex(key));
+            signed_session(by, &x)
+        };
+        // I let cy in (n=3); while I was away, cy let eve in (n=4), signed by cy
+        let s3 = next(&s2, 3, "cy", &cy, &me);
+        let r3 = d.git.note(&s3, &[&r2]).unwrap();
+        let s4 = next(&s3, 4, "eve", &eve, &cy);
+        let r4 = d.git.note(&s4, &[&r3]).unwrap();
+        let got = d.session_chain(&r4).expect("a chain of member signatures is accepted");
+        assert_eq!(got["n"], json!(4));
+        // eve, not a member, writes a list of her own on top of the n=2 one
+        let forged = next(&s2, 3, "eve", &eve, &eve);
+        let rf = d.git.note(&forged, &[&r2]).unwrap();
+        assert!(d.session_chain(&rf).is_none());
+        // and one that skips over a forged step
+        let after = next(&forged, 4, "zed", &eve, &me);
+        let ra = d.git.note(&after, &[&rf]).unwrap();
+        assert!(d.session_chain(&ra).is_none());
+        // a list that does not descend from mine is refused
+        let side = d.git.note(&s3, &[]).unwrap();
+        assert!(d.session_chain(&side).is_none());
     }
 
     #[test]
