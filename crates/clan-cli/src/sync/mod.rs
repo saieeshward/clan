@@ -19,9 +19,12 @@
 //! ```
 
 pub mod daemon;
+pub mod durable;
 pub mod git;
 pub mod net;
+pub mod proto;
 pub mod pyjson;
+pub mod tasks;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -63,7 +66,8 @@ pub fn name_ok(n: &str) -> bool {
     !b.is_empty()
         && b.len() <= 31
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 /// File names that look like secrets: refused by `submit` without `--force`.
@@ -73,7 +77,15 @@ pub fn secretish(path: &str) -> bool {
     let one = |rest: &str| {
         rest == ".env"
             || rest.starts_with(".env.")
-            || matches!(rest, "id_rsa" | "id_ed25519" | "id_ecdsa" | "credentials" | "credentials.json" | ".netrc")
+            || matches!(
+                rest,
+                "id_rsa"
+                    | "id_ed25519"
+                    | "id_ecdsa"
+                    | "credentials"
+                    | "credentials.json"
+                    | ".netrc"
+            )
             || [".pem", ".key", ".p12"].iter().any(|s| rest.ends_with(s))
     };
     starts.into_iter().any(|i| one(&path[i..]))
@@ -91,7 +103,10 @@ pub fn token_hex(n: usize) -> String {
 }
 
 pub fn wall() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs_f64()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs_f64()
 }
 
 // ---------------------------------------------------------------- keys and signatures
@@ -115,7 +130,8 @@ pub fn verify(key: &str, sig: &str, body: &[Value]) -> bool {
     let Ok(k) = PublicKey::from_bytes(&k) else {
         return false;
     };
-    k.verify(pyjson::h(body).as_bytes(), &Signature::from_bytes(&s)).is_ok()
+    k.verify(pyjson::h(body).as_bytes(), &Signature::from_bytes(&s))
+        .is_ok()
 }
 
 fn without(v: &Value, key: &str) -> Value {
@@ -150,7 +166,11 @@ pub fn session_ok(s: &Value, signers: &[String]) -> bool {
 pub fn members(s: &Value) -> Vec<(String, String)> {
     s.get("members")
         .and_then(Value::as_object)
-        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect())
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -190,7 +210,11 @@ pub struct Change {
 
 impl Change {
     pub fn wire(&self) -> Change {
-        Change { base: None, tree: None, ..self.clone() }
+        Change {
+            base: None,
+            tree: None,
+            ..self.clone()
+        }
     }
 
     pub fn wire_json(&self) -> Value {
@@ -248,7 +272,9 @@ pub fn zlib(b: &[u8], level: u32) -> Vec<u8> {
 pub fn unzlib(b: &[u8], limit: usize) -> Res<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
-    flate2::read::ZlibDecoder::new(b).take(limit as u64 + 1).read_to_end(&mut out)?;
+    flate2::read::ZlibDecoder::new(b)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut out)?;
     if out.len() > limit {
         return fail("peer sent an oversized message");
     }
@@ -271,10 +297,18 @@ pub fn decode_ticket(t: &str) -> Res<(String, String, String)> {
     let t = t.trim();
     let raw = base64::engine::general_purpose::URL_SAFE
         .decode(t)
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(t.trim_end_matches('=')))
+        .or_else(|_| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(t.trim_end_matches('='))
+        })
         .map_err(|_| damaged())?;
-    let v: Value = serde_json::from_slice(&unzlib(&raw, 1 << 20).map_err(|_| damaged())?).map_err(|_| damaged())?;
-    let f = |k: &str| v.get(k).and_then(Value::as_str).map(String::from).ok_or_else(damaged);
+    let v: Value = serde_json::from_slice(&unzlib(&raw, 1 << 20).map_err(|_| damaged())?)
+        .map_err(|_| damaged())?;
+    let f = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(damaged)
+    };
     Ok((f("ep")?, f("k")?, f("id")?))
 }
 
@@ -326,7 +360,9 @@ impl Home {
     }
 
     pub fn key(&self) -> Res<SecretKey> {
-        let hexkey = self.load("key.json").and_then(|k| k.get("secret").and_then(Value::as_str).map(String::from));
+        let hexkey = self
+            .load("key.json")
+            .and_then(|k| k.get("secret").and_then(Value::as_str).map(String::from));
         let hexkey = match hexkey {
             Some(k) => k,
             None => {
@@ -371,7 +407,12 @@ pub fn push(git: &Git, refspecs: &[String], leases: &[(&str, Option<&str>)]) -> 
     // Never put '+' in these refspecs: it silently switches --force-with-lease
     // off, and with it the compare-and-swap.
     assert!(!refspecs.iter().any(|r| r.starts_with('+')));
-    let mut args: Vec<String> = vec!["push".into(), "-q".into(), "--porcelain".into(), "--atomic".into()];
+    let mut args: Vec<String> = vec![
+        "push".into(),
+        "-q".into(),
+        "--porcelain".into(),
+        "--atomic".into(),
+    ];
     for (r, old) in leases {
         args.push(format!("--force-with-lease={r}:{}", old.unwrap_or("")));
     }
@@ -495,24 +536,50 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
         _ => None,
     };
     if let (true, Some(w)) = (h.git.linked, what) {
-        return fail(format!("this folder is a seat (or another git worktree); run clan sync {w} in the main clone"));
+        return fail(format!(
+            "this folder is a seat (or another git worktree); run clan sync {w} in the main clone"
+        ));
     }
     match cmd {
         SyncCmd::Create { name, budget } => cmd_create(&h, &name, budget),
         SyncCmd::Invite { yes } => net::runtime()?.block_on(net::cmd_invite(&h, yes)),
-        SyncCmd::Join { ticket, name } => net::runtime()?.block_on(net::cmd_join(&h, &ticket, &name)),
-        SyncCmd::Run { auto, check, git_only } => {
+        SyncCmd::Join { ticket, name } => {
+            net::runtime()?.block_on(net::cmd_join(&h, &ticket, &name))
+        }
+        SyncCmd::Run {
+            auto,
+            check,
+            git_only,
+        } => {
             if h.running().is_some() {
                 return fail("clan sync is already running in this clone");
             }
-            daemon::Daemon::new(h, daemon::RunArgs { auto, check, git_only })?.run()
+            daemon::Daemon::new(
+                h,
+                daemon::RunArgs {
+                    auto,
+                    check,
+                    git_only,
+                },
+            )?
+            .run()
         }
-        SyncCmd::Submit { message, agent, force } => {
-            ask(&h, json!({"cmd": "submit", "msg": message, "agent": agent, "force": force}))
-        }
+        SyncCmd::Submit {
+            message,
+            agent,
+            force,
+        } => ask(
+            &h,
+            json!({"cmd": "submit", "msg": message, "agent": agent, "force": force}),
+        ),
         SyncCmd::Resolve => ask(&h, json!({"cmd": "resolve"})),
         SyncCmd::Status => cmd_status(&h),
-        SyncCmd::Seat { op, name, path, force } => cmd_seat(&h, op, name, path, force),
+        SyncCmd::Seat {
+            op,
+            name,
+            path,
+            force,
+        } => cmd_seat(&h, op, name, path, force),
         SyncCmd::Leave { force } => cmd_leave(&h, force),
     }
 }
@@ -533,15 +600,24 @@ pub fn preflight(git: &Git) -> Res<String> {
         .take(2)
         .map(|x| x.parse().unwrap_or(0))
         .collect();
-    let (ma, mi) = (nums.first().copied().unwrap_or(0), nums.get(1).copied().unwrap_or(0));
+    let (ma, mi) = (
+        nums.first().copied().unwrap_or(0),
+        nums.get(1).copied().unwrap_or(0),
+    );
     if (ma, mi) < (2, 38) {
-        return fail(format!("git 2.38 or newer is needed, you have {ma}.{mi} (on a Mac: brew install git)"));
+        return fail(format!(
+            "git 2.38 or newer is needed, you have {ma}.{mi} (on a Mac: brew install git)"
+        ));
     }
     let (code, b) = git.run_ok(&["symbolic-ref", "--short", "HEAD"], &[0, 1, 128])?;
     if code != 0 {
         return fail("check out a branch first");
     }
-    if git.run_ok(&["remote", "get-url", "origin"], &[0, 1, 2, 128])?.0 != 0 {
+    if git
+        .run_ok(&["remote", "get-url", "origin"], &[0, 1, 2, 128])?
+        .0
+        != 0
+    {
         return fail("this repo needs a remote called origin that everybody can push to");
     }
     Ok(b)
@@ -577,7 +653,10 @@ fn ask(h: &Home, mut req: Value) -> Res<()> {
     if h.running().is_none() {
         return fail("clan sync is not running here; start it in another terminal: clan sync run");
     }
-    let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos();
+    let ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_nanos();
     let n = format!("{ns}-{}", token_hex(3));
     req["top"] = json!(h.git.top.to_string_lossy());
     h.save(&format!("inbox/{n}.json"), &req)?;
@@ -600,11 +679,19 @@ fn realpath_str(p: &str) -> PathBuf {
 }
 
 fn strs(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn cmd_status(h: &Home) -> Res<()> {
-    let st = h.running().ok_or_else(|| err("clan sync is not running here"))?;
+    let st = h
+        .running()
+        .ok_or_else(|| err("clan sync is not running here"))?;
     let top = realpath_str(&h.git.top.to_string_lossy());
     let empty = Map::new();
     let seats = st.get("seats").and_then(Value::as_object).unwrap_or(&empty);
@@ -614,11 +701,22 @@ fn cmd_status(h: &Home) -> Res<()> {
         .map(|(n, _)| n.clone());
     let s = |k: &str| st.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let main = st.get("main").and_then(Value::as_str).unwrap_or("?");
-    let age = st.get("git_age").map(|v| if v.is_null() { "None".to_string() } else { v.to_string() }).unwrap_or_default();
+    let age = st
+        .get("git_age")
+        .map(|v| {
+            if v.is_null() {
+                "None".to_string()
+            } else {
+                v.to_string()
+            }
+        })
+        .unwrap_or_default();
     println!(
         "you: {}{}   branch: {} at {}   git: {age} s ago",
         s("me"),
-        here.as_ref().map(|x| format!(" (in seat {x})")).unwrap_or_default(),
+        here.as_ref()
+            .map(|x| format!(" (in seat {x})"))
+            .unwrap_or_default(),
         s("branch"),
         &main[..main.len().min(8)]
     );
@@ -653,17 +751,30 @@ fn cmd_status(h: &Home) -> Res<()> {
     }
     let blocked = st.get("blocked").map(strs).unwrap_or_default();
     if !blocked.is_empty() {
-        println!("  PAUSED on conflicts in {}: run clan sync resolve", blocked.join(", "));
+        println!(
+            "  PAUSED on conflicts in {}: run clan sync resolve",
+            blocked.join(", ")
+        );
     }
     for (n, x) in seats {
         let path = x.get("path").and_then(Value::as_str).unwrap_or("");
-        println!("  seat {n}{}: {path}", if Some(n) == here.as_ref() { " (here)" } else { "" });
+        println!(
+            "  seat {n}{}: {path}",
+            if Some(n) == here.as_ref() {
+                " (here)"
+            } else {
+                ""
+            }
+        );
         for (cid, v, msg) in open(x.get("pending")) {
             println!("    [{n}] open: {cid} v{v} {msg}");
         }
         let b = x.get("blocked").map(strs).unwrap_or_default();
         if !b.is_empty() {
-            println!("    [{n}] PAUSED on conflicts in {}: run clan sync resolve in {path}", b.join(", "));
+            println!(
+                "    [{n}] PAUSED on conflicts in {}: run clan sync resolve in {path}",
+                b.join(", ")
+            );
         }
         if x.get("stuck").and_then(Value::as_bool).unwrap_or(false) {
             println!("    [{n}] PAUSED: a git commit was made there by hand (git reset --soft HEAD~1 there)");
@@ -694,16 +805,29 @@ pub struct SeatState {
     pub synced: Option<String>,
 }
 
-fn cmd_seat(h: &Home, op: SeatOp, name: Option<String>, path: Option<PathBuf>, force: bool) -> Res<()> {
+fn cmd_seat(
+    h: &Home,
+    op: SeatOp,
+    name: Option<String>,
+    path: Option<PathBuf>,
+    force: bool,
+) -> Res<()> {
     if op == SeatOp::List {
-        let live = h.running().and_then(|s| s.get("seats").cloned()).unwrap_or(json!({}));
+        let live = h
+            .running()
+            .and_then(|s| s.get("seats").cloned())
+            .unwrap_or(json!({}));
         let st: StateFile = h.load_as("state.json").unwrap_or_default();
         if st.seats.is_empty() {
             println!("no seats; add one with: clan sync seat add NAME");
             return Ok(());
         }
         for (n, x) in &st.seats {
-            let blocked = live.get(n).and_then(|s| s.get("blocked")).map(strs).unwrap_or_default();
+            let blocked = live
+                .get(n)
+                .and_then(|s| s.get("blocked"))
+                .map(strs)
+                .unwrap_or_default();
             let what = if !blocked.is_empty() {
                 "PAUSED".to_string()
             } else if !x.pending.is_empty() {
@@ -720,10 +844,18 @@ fn cmd_seat(h: &Home, op: SeatOp, name: Option<String>, path: Option<PathBuf>, f
         return fail(format!("which seat? clan sync seat {opname} NAME"));
     };
     if op == SeatOp::Add {
-        let p = path.map(|p| std::path::absolute(&p).unwrap_or(p).to_string_lossy().to_string());
+        let p = path.map(|p| {
+            std::path::absolute(&p)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .to_string()
+        });
         ask(h, json!({"cmd": "seat_add", "name": name, "path": p}))
     } else {
-        ask(h, json!({"cmd": "seat_remove", "name": name, "force": force}))
+        ask(
+            h,
+            json!({"cmd": "seat_remove", "name": name, "force": force}),
+        )
     }
 }
 
@@ -740,7 +872,9 @@ fn cmd_leave(h: &Home, force: bool) -> Res<()> {
         ));
     }
     for (n, x) in &d.seats {
-        let (code, _) = h.git.run_ok(&["worktree", "remove", "--force", &x.path], &[0, 1, 128])?;
+        let (code, _) = h
+            .git
+            .run_ok(&["worktree", "remove", "--force", &x.path], &[0, 1, 128])?;
         if code == 0 {
             println!("removed seat {n} ({})", x.path);
         } else {
@@ -766,16 +900,38 @@ mod tests {
     #[test]
     fn names() {
         assert!(name_ok("sai") && name_ok("w1") && name_ok("a-b") && name_ok("0x"));
-        assert!(!name_ok("") && !name_ok("-a") && !name_ok("Sai") && !name_ok("a_b") && !name_ok("a b"));
+        assert!(
+            !name_ok("") && !name_ok("-a") && !name_ok("Sai") && !name_ok("a_b") && !name_ok("a b")
+        );
         assert!(name_ok(&"a".repeat(31)) && !name_ok(&"a".repeat(32)));
     }
 
     #[test]
     fn secrets_are_spotted() {
-        for p in [".env", "a/.env", ".env.local", "id_rsa", "x/id_ed25519", "k.pem", "a/b.key", "c.p12", "credentials", "credentials.json", ".netrc"] {
+        for p in [
+            ".env",
+            "a/.env",
+            ".env.local",
+            "id_rsa",
+            "x/id_ed25519",
+            "k.pem",
+            "a/b.key",
+            "c.p12",
+            "credentials",
+            "credentials.json",
+            ".netrc",
+        ] {
             assert!(secretish(p), "{p}");
         }
-        for p in ["env", "src/main.rs", "id_rsa.pub", "keys.txt", "my.env", "credentials.yaml", ".envrc"] {
+        for p in [
+            "env",
+            "src/main.rs",
+            "id_rsa.pub",
+            "keys.txt",
+            "my.env",
+            "credentials.yaml",
+            ".envrc",
+        ] {
             assert!(!secretish(p), "{p}");
         }
     }
@@ -786,7 +942,11 @@ mod tests {
         let body = vec![json!("tomb"), json!("sai:00")];
         let sig = sign(&sk, &body);
         assert!(verify(&pub_hex(&sk), &sig, &body));
-        assert!(!verify(&pub_hex(&sk), &sig, &[json!("tomb"), json!("sai:01")]));
+        assert!(!verify(
+            &pub_hex(&sk),
+            &sig,
+            &[json!("tomb"), json!("sai:01")]
+        ));
         assert!(!verify("zz", &sig, &body));
     }
 
@@ -807,26 +967,41 @@ mod tests {
     fn membership_is_signed_by_a_known_member() {
         let a = SecretKey::from_bytes(&[2u8; 32]);
         let b = SecretKey::from_bytes(&[3u8; 32]);
-        let s = signed_session(&a, &json!({"n": 1, "id": "x", "branch": "main", "budget": 6,
-            "members": {"sai": pub_hex(&a)}, "order": ["sai"]}));
+        let s = signed_session(
+            &a,
+            &json!({"n": 1, "id": "x", "branch": "main", "budget": 6,
+            "members": {"sai": pub_hex(&a)}, "order": ["sai"]}),
+        );
         assert!(session_ok(&s, &[pub_hex(&a)]));
         assert!(!session_ok(&s, &[pub_hex(&b)]), "signed by a non-member");
         let mut forged = s.clone();
         forged["members"]["eve"] = json!(pub_hex(&b));
-        assert!(!session_ok(&forged, &[pub_hex(&a)]), "changed after signing");
+        assert!(
+            !session_ok(&forged, &[pub_hex(&a)]),
+            "changed after signing"
+        );
         // a member adds one more; the result is signed by that member
         let mut m = s["members"].clone();
         m["shrey"] = json!(pub_hex(&b));
-        let s2 = signed_session(&a, &json!({"n": 2, "id": "x", "branch": "main", "budget": 6,
-            "members": m, "order": ["sai", "shrey"], "by": "ignored", "sig": "ignored"}));
+        let s2 = signed_session(
+            &a,
+            &json!({"n": 2, "id": "x", "branch": "main", "budget": 6,
+            "members": m, "order": ["sai", "shrey"], "by": "ignored", "sig": "ignored"}),
+        );
         assert_eq!(s2["by"], json!(pub_hex(&a)));
-        assert!(session_ok(&s2, &members(&s).into_iter().map(|x| x.1).collect::<Vec<_>>()));
+        assert!(session_ok(
+            &s2,
+            &members(&s).into_iter().map(|x| x.1).collect::<Vec<_>>()
+        ));
     }
 
     #[test]
     fn join_proof_and_code_match_python() {
         // values from CPython: H('join', 'k', 'pk') and the code formula
-        assert_eq!(join_proof("00ff", "abcd"), "e40ad968879409f70d21d09848521bedc4560a8bcd991eb419689871272cbdbb");
+        assert_eq!(
+            join_proof("00ff", "abcd"),
+            "e40ad968879409f70d21d09848521bedc4560a8bcd991eb419689871272cbdbb"
+        );
         assert_eq!(join_code("aa", "bb", "cc"), PY_CODE);
     }
 
@@ -835,12 +1010,18 @@ mod tests {
     #[test]
     fn tickets_round_trip_and_read_python_ones() {
         let t = encode_ticket("endpointabc", "k1", "id1");
-        assert_eq!(decode_ticket(&t).unwrap(), ("endpointabc".into(), "k1".into(), "id1".into()));
+        assert_eq!(
+            decode_ticket(&t).unwrap(),
+            ("endpointabc".into(), "k1".into(), "id1".into())
+        );
         assert_eq!(decode_ticket(&format!("  {t}\n")).unwrap().1, "k1");
         assert!(decode_ticket("not a ticket").is_err());
         assert!(decode_ticket(&t[..t.len() / 2]).is_err());
         // made by Python: base64.urlsafe_b64encode(zlib.compress(json.dumps(t).encode(), 9))
-        assert_eq!(decode_ticket(PY_TICKET).unwrap(), ("endpointabc".into(), "k1".into(), "id1".into()));
+        assert_eq!(
+            decode_ticket(PY_TICKET).unwrap(),
+            ("endpointabc".into(), "k1".into(), "id1".into())
+        );
     }
 
     const PY_TICKET: &str = "eNqrVkotULJSUErNSynIz8wrSUxKVtJRUMoGiWUbgpiZKSB2ZoqhUi0AL30MZQ==";
@@ -872,7 +1053,10 @@ mod tests {
         assert!(Change::parse_valid(&bad, &s).is_none(), "tampered");
         let mut bad = w.clone();
         bad["cid"] = json!("eve:01");
-        assert!(Change::parse_valid(&bad, &s).is_none(), "cid of another author");
+        assert!(
+            Change::parse_valid(&bad, &s).is_none(),
+            "cid of another author"
+        );
         let mut bad = w.clone();
         bad["v"] = json!(true);
         assert!(Change::parse_valid(&bad, &s).is_none(), "v must be an int");
