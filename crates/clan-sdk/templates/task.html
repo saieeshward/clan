@@ -90,11 +90,12 @@
   if ($('owner').textContent.trim() === 'none') $('owner').textContent = 'nobody yet';
   if ($('needs').textContent.trim() === 'none') $('needs').textContent = 'nothing';
 
-  // One colour per person. Clan agents are clan-<person> (lead) and clan-<person>-<letter> (workers);
-  // the person acting directly is plain <person>. Older ids (claude-shrey, shrey-a) map to the same person.
-  var palette = ['#a78bfa', '#f472b6', '#38bdf8', '#fb923c', '#4ade80', '#facc15'], people = {};
+  // One colour per person, from a hash of the name: the same on every page (task pages, the board).
+  // Clan agents are clan-<person> (lead) and clan-<person>-<letter> (workers); the person acting
+  // directly is plain <person>. Older ids (claude-shrey, shrey-a) map to the same person.
+  var palette = ['#a78bfa', '#f472b6', '#38bdf8', '#fb923c', '#4ade80', '#facc15'];
   function person(agent) { return agent.replace(/^(clan|claude)-/, '').replace(/-[a-z0-9]$/, ''); }
-  function colour(agent) { var p = person(agent); if (!(p in people)) people[p] = palette[Object.keys(people).length % palette.length]; return people[p]; }
+  function colour(agent) { var p = person(agent), h = 0; for (var i = 0; i < p.length; i++) h = (h * 31 + p.charCodeAt(i)) >>> 0; return palette[h % palette.length]; }
   function who(agent) { return '<span class="who"><i style="background:' + colour(agent) + '"></i>' + esc(agent) + '</span>'; }
   function name(agent, model) { return '<span class="who" style="color:' + colour(agent) + '">' + esc(agent) + '</span>' +
                                        (model ? '<span class="model">' + esc(model) + '</span>' : ''); }

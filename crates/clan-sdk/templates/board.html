@@ -41,6 +41,7 @@
   th { text-align:left; font-size:12px; font-weight:500; color:var(--muted); padding:6px 10px 6px 0; border-bottom:1px solid var(--line); }
   td { padding:9px 10px 9px 0; border-bottom:1px solid var(--line); vertical-align:top; }
   td.id { color:var(--muted); font:13px ui-monospace, SFMono-Regular, Menlo, monospace; white-space:nowrap; }
+  td .who { white-space:nowrap; }
   td.num { white-space:nowrap; font-variant-numeric: tabular-nums; }
   .flag { color:var(--warn); font-size:12px; margin-left:6px; white-space:nowrap; }
 
@@ -89,18 +90,17 @@
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) { var e = document.createElement('span'); e.textContent = s == null ? '' : String(s); return e.innerHTML; };
 
-  // One colour per person, in the order of the people list (sorted by name), so every run agrees.
+  // One colour per person, from a hash of the name: the same on every page (task pages, the board).
   // Clan agents are clan-<person> (lead) and clan-<person>-<letter> (workers); the person acting
   // directly is plain <person>. Older ids (claude-shrey, shrey-a) map to the same person.
-  var palette = ['#a78bfa', '#f472b6', '#38bdf8', '#fb923c', '#4ade80', '#facc15'], people = {};
-  (B.people || []).forEach(function (p, i) { people[p.person] = palette[i % palette.length]; });
+  var palette = ['#a78bfa', '#f472b6', '#38bdf8', '#fb923c', '#4ade80', '#facc15'];
   function person(agent) { return agent.replace(/^(clan|claude)-/, '').replace(/-[a-z0-9]$/, ''); }
-  function colour(agent) { return people[person(agent)] || 'var(--muted)'; }
+  function colour(agent) { var p = person(agent), h = 0; for (var i = 0; i < p.length; i++) h = (h * 31 + p.charCodeAt(i)) >>> 0; return palette[h % palette.length]; }
   function who(agent) {
     if (!agent || agent === 'none') return '<span class="none">nobody</span>';
     return '<span class="who" style="color:' + colour(agent) + '">' + esc(agent) + '</span>';
   }
-  function dot(p) { return '<span class="who"><i style="background:' + people[p] + '"></i>' + esc(p) + '</span>'; }
+  function dot(p) { return '<span class="who"><i style="background:' + colour(p) + '"></i>' + esc(p) + '</span>'; }
 
   function clock(ts) { var d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }); }
   function span(s) { if (s == null) return '<span class="none">–</span>'; var m = Math.round(s / 60);
