@@ -141,7 +141,7 @@ pub struct PoolItem {
 #[derive(Debug)]
 pub enum W {
     Task { rid: String, task: String },
-    Change { cid: String },
+    Change { cid: String, note: String },
     MemberAdd { name: String },
     MemberRemove { name: String, leave: bool },
 }
@@ -1944,7 +1944,7 @@ impl Daemon {
                     }
                     _ => None,
                 },
-                W::Change { cid } => {
+                W::Change { cid, note } => {
                     if let Some(sha) = self.landed.get(cid) {
                         let i = self.core.rids.get(cid).copied().unwrap_or(0);
                         let ok = self
@@ -1960,15 +1960,15 @@ impl Daemon {
                             .unwrap_or(true);
                         let ms = ((wall() - w.t0) * 1000.0).round();
                         Some(if ok {
-                            json!({"ok": format!("committed {} ({ms} ms)", &sha[..8]), "yes": true, "ms": ms})
+                            json!({"ok": format!("{note}\ncommitted {} ({ms} ms)", &sha[..8]), "yes": true, "ms": ms, "cid": cid, "commit": sha})
                         } else {
-                            json!({"err": format!("refused: {}", self.core.log[i].meta["out"]["why"].as_str().unwrap_or("not yours"))})
+                            json!({"err": format!("{note}\nrefused: {}", self.core.log[i].meta["out"]["why"].as_str().unwrap_or("not yours")), "refused": true, "cid": cid})
                         })
                     } else if self.tombs.contains_key(cid)
                         && !self.all_pending().iter().any(|c| c.cid == *cid)
                     {
                         Some(
-                            json!({"err": format!("{cid} was taken back (see the clan sync run window); its edits are still in your folder")}),
+                            json!({"err": format!("{note}\n{cid} was taken back (see the clan sync run window); its edits are still in your folder"), "refused": true, "cid": cid}),
                         )
                     } else {
                         None
@@ -2115,6 +2115,9 @@ impl Daemon {
                 self.wait_for(out, w, secs);
                 return Ok(None);
             }
+            "task_status" if req.get("json").and_then(Value::as_bool) == Some(true) => {
+                return self.task_status_json(s("task").as_deref()).map(Some)
+            }
             "task_status" => return self.task_status(s("task").as_deref()).map(Some),
             "task" => {
                 let task = s("task").ok_or_else(|| err("which task?"))?;
@@ -2166,12 +2169,19 @@ impl Daemon {
             let task = s("task").map(|t| {
                 json!({"task": t, "epoch": req.get("epoch").and_then(Value::as_u64).unwrap_or(0), "done": req.get("done").and_then(Value::as_bool).unwrap_or(false)})
             });
+            let only: Option<Vec<String>> = req.get("only").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            });
             let (cid, files) = self.submit(
                 &seat,
                 &s("msg").ok_or_else(|| err("'msg'"))?,
                 &s("agent").unwrap_or_default(),
                 req.get("force").and_then(Value::as_bool).unwrap_or(false),
                 task,
+                only.as_deref(),
             )?;
             let shown: Vec<&str> = files.iter().take(8).map(String::as_str).collect();
             let text = format!(
@@ -2180,13 +2190,32 @@ impl Daemon {
                 if files.len() > 8 { " ..." } else { "" }
             );
             if req.get("wait").and_then(Value::as_bool).unwrap_or(false) {
-                println!("{text}");
-                self.wait_for(out, W::Change { cid }, secs);
+                self.wait_for(out, W::Change { cid, note: text }, secs);
                 return Ok(None);
             }
             return Ok(Some(text));
         }
         self.resolve(&seat).map(Some)
+    }
+
+    /// `task_status` for programs: `{task: {owner, epoch, done, quiet, lease, stale}}`.
+    fn task_status_json(&mut self, task: Option<&str>) -> Res<String> {
+        let k = self.core.commit;
+        let m = self.machine(k);
+        let last_ts = self.core.log.get(k).map(|e| e.ts).unwrap_or(0);
+        let mut all = serde_json::Map::new();
+        for (name, t) in &m.tasks {
+            if task.is_some_and(|x| x != name) {
+                continue;
+            }
+            let quiet = (last_ts - t.act) / 1000;
+            all.insert(
+                name.clone(),
+                json!({"owner": t.owner, "epoch": t.epoch, "done": t.done, "quiet": quiet, "lease": t.lease,
+                       "stale": t.owner.is_some() && !t.done && quiet >= t.lease}),
+            );
+        }
+        Ok(serde_json::to_string(&all)?)
     }
 
     fn task_status(&mut self, task: Option<&str>) -> Res<String> {

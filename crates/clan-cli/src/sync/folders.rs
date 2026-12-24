@@ -256,6 +256,7 @@ impl Daemon {
         agent: &str,
         force: bool,
         task: Option<Value>,
+        only: Option<&[String]>,
     ) -> Res<(String, Vec<String>)> {
         let who = if seat.is_empty() { "you" } else { "this seat" };
         let clash = |b: &[String]| {
@@ -274,9 +275,17 @@ impl Daemon {
         let fg = self.fgit(seat)?;
         let (tree, _) = fg.snapshot()?;
         let synced = self.folders[seat].synced.clone().unwrap_or_default();
+        // --only: just those paths; the folder's other edits stay unsubmitted
+        let tree = match only {
+            Some(paths) => fg.overlay(&synced, &tree, paths)?,
+            None => tree,
+        };
         let files = fg.files(&synced, &tree)?;
         if files.is_empty() {
-            return fail("nothing to submit");
+            return fail(match only {
+                Some(p) => format!("nothing to submit in {}", p.join(", ")),
+                None => "nothing to submit: no edits since your last submit".to_string(),
+            });
         }
         let risky: Vec<&String> = files.iter().filter(|x| secretish(x)).collect();
         if !risky.is_empty() && !force {
@@ -745,7 +754,7 @@ impl Daemon {
                 if files.len() > 4 { " ..." } else { "" }
             );
             let agent = if seat.is_empty() { "auto" } else { seat };
-            self.submit(seat, &msg, agent, false, None)?;
+            self.submit(seat, &msg, agent, false, None, None)?;
         }
         Ok(())
     }

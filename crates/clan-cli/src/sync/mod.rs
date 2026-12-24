@@ -24,6 +24,7 @@
 //! clan sync seat list | seat remove AGENT [--force]
 //! ```
 
+pub mod client;
 pub mod daemon;
 pub mod durable;
 pub mod folders;
@@ -432,26 +433,39 @@ pub enum TaskOp {
 
 #[derive(Subcommand, Debug)]
 pub enum SyncCmd {
-    /// Start a session in this git repo.
+    /// Start a session in this git repo (you become its first member).
+    ///
+    /// The repo needs a remote called origin that every member can push to,
+    /// with the current branch already on it. Then: clan sync run, and
+    /// clan sync invite for each other person.
     Create {
+        /// Your member name: lower-case letters, digits and dashes.
         #[arg(long)]
         name: String,
         /// Git pushes per minute (0 = no limit).
         #[arg(long, default_value_t = 6)]
         budget: i64,
     },
-    /// Let one more person in (keep it open until they have joined).
+    /// Let one more person in; prints a ticket (needs clan sync run).
+    ///
+    /// Send the ticket privately. Keep this open until they have joined, and
+    /// compare the 6-digit code with them by voice before typing y.
     Invite {
         #[arg(long, hide = true)]
         yes: bool,
     },
-    /// Join, inside your own clone of the same repo.
+    /// Join with a ticket, inside your own clone of the same repo.
     Join {
+        /// The ticket a member's clan sync invite printed.
         ticket: String,
+        /// Your member name: lower-case letters, digits and dashes.
         #[arg(long)]
         name: String,
     },
-    /// Stay connected and in sync; Ctrl-C to stop.
+    /// Stay connected and in sync; keep it running (Ctrl-C to stop).
+    ///
+    /// One per clone, in its own terminal: it serves this clone and its
+    /// seats. Ctrl-C hands the lease back and stops.
     Run {
         /// Submit by itself once your files have been quiet this long.
         #[arg(long, value_name = "SEC")]
@@ -459,22 +473,32 @@ pub enum SyncCmd {
         /// Run CMD before landing. It runs your teammates' code on this machine.
         #[arg(long, value_name = "CMD")]
         check: Option<String>,
-        /// No peer connections.
+        /// No peer connections (everything commits through GitHub).
         #[arg(long)]
         git_only: bool,
     },
-    /// Send the whole folder's edits as one change.
+    /// Send this folder's edits as one change (--wait: until committed).
+    ///
+    /// Prints `submitted <id> (<files>)`; with --wait then `committed <sha>
+    /// (<ms> ms)`, or exits 1 with `refused: ...`. --only limits the change
+    /// to some paths; the folder's other edits stay unsubmitted.
     Submit {
+        /// What changed and why.
         #[arg(short = 'm', long = "message")]
         message: String,
+        /// The agent that made the change (e.g. clan-sai-a).
         #[arg(long, default_value = "")]
         agent: String,
+        /// Submit files that look like secrets (.env, keys) anyway.
         #[arg(long)]
         force: bool,
+        /// Only these paths (files, relative to this folder).
+        #[arg(long, value_name = "PATH", num_args = 1..)]
+        only: Vec<String>,
         /// The change is work on this task (needs --epoch).
         #[arg(long)]
         task: Option<String>,
-        /// The epoch the task is yours at (from task claim).
+        /// The epoch the task is yours at (clan sync task claim prints it).
         #[arg(long)]
         epoch: Option<u64>,
         /// The change finishes the task.
@@ -484,13 +508,19 @@ pub enum SyncCmd {
         #[arg(long)]
         wait: bool,
     },
-    /// Tasks: who works on what, decided by the clan log.
+    /// The raw task log: claim, takeover, beat, done, release, status.
+    ///
+    /// Agents use `clan task`, which does the whole step (the log, the task
+    /// file and the submit). Exit 0: yes. Exit 1: no (taken, or not yours).
+    /// Exit 3: no answer in time; retry with the same --rid.
     Task {
         op: TaskOp,
+        /// The task id (status: all tasks when left out).
         task: Option<String>,
         /// The epoch the task is yours at (takeover: the epoch you take over from).
         #[arg(long)]
         epoch: Option<u64>,
+        /// The agent acting (default: your member name).
         #[arg(long, default_value = "")]
         agent: String,
         /// Claim: seconds of silence after which others may take over (default 600).
@@ -504,18 +534,25 @@ pub enum SyncCmd {
         json: bool,
     },
     /// Take a member off the member list (the leader writes it to GitHub).
-    Remove { name: String },
-    /// Rule 11: when every member is gone for good, start the session again
-    /// from GitHub's clan log, with you as its only member.
+    Remove {
+        /// The member's name.
+        name: String,
+    },
+    /// Every member gone for good: start again from GitHub's clan log.
+    ///
+    /// Rule 11: the session is re-founded with you as its only member; the
+    /// others join again. Entries confirmed but never pushed are lost.
     Refound {
+        /// Your member name.
         #[arg(long)]
         name: String,
+        /// Don't ask for confirmation.
         #[arg(long)]
         yes: bool,
     },
-    /// Show the session, open changes and pauses.
+    /// Show the session, leader, open changes and pauses.
     Status,
-    /// Bring a paused folder's conflicts into its files.
+    /// Bring a paused folder's conflicts into its files, to fix and submit.
     Resolve,
     /// Leave the session; your files are unchanged.
     Leave {
@@ -523,9 +560,14 @@ pub enum SyncCmd {
         #[arg(long)]
         force: bool,
     },
-    /// More folders for agents on this laptop, in the same membership.
+    /// Folders for more agents on this laptop: seat add|list|remove NAME.
+    ///
+    /// A seat is a git worktree in the same membership and daemon; name it
+    /// after the agent that works there (clan-<you>-a): in a seat, the seat's
+    /// name is the agent id.
     Seat {
         op: SeatOp,
+        /// The seat's name: the agent id that works there.
         name: Option<String>,
         /// Folder for the seat (default: next to this one, in <folder>.seats/NAME).
         #[arg(long)]
@@ -538,10 +580,29 @@ pub enum SyncCmd {
 
 /// Run one `clan sync` command; errors are printed as `clan sync: ...`.
 pub fn main(cmd: SyncCmd) -> ! {
+    let what = match &cmd {
+        SyncCmd::Create { .. } => "create",
+        SyncCmd::Invite { .. } => "invite",
+        SyncCmd::Join { .. } => "join",
+        SyncCmd::Run { .. } => "run",
+        SyncCmd::Submit { .. } => "submit",
+        SyncCmd::Task { .. } => "task",
+        SyncCmd::Remove { .. } => "remove",
+        SyncCmd::Refound { .. } => "refound",
+        SyncCmd::Status => "status",
+        SyncCmd::Resolve => "resolve",
+        SyncCmd::Leave { .. } => "leave",
+        SyncCmd::Seat { .. } => "seat",
+    };
     let code = match dispatch(cmd) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("clan sync: {e}");
+            let msg = e.to_string();
+            eprintln!("clan sync: {msg}");
+            // Errors teach (spec §27.2): name what to do next.
+            if !msg.contains("try: ") && !msg.contains("clan ") && !msg.contains("clansync") {
+                eprintln!("try: clan sync status, or clan sync {what} --help");
+            }
             1
         }
     };
@@ -578,7 +639,7 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
             git_only,
         } => {
             if h.running().is_some() {
-                return fail("clan sync is already running in this clone");
+                return fail("clan sync is already running in this clone. try: clan sync status");
             }
             daemon::Daemon::new(
                 h,
@@ -594,15 +655,32 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
             message,
             agent,
             force,
+            only,
             task,
             epoch,
             done,
             wait,
         } => {
             if task.is_some() && epoch.is_none() {
-                return fail("--task needs --epoch (the epoch task claim gave you)");
+                return fail("--task needs --epoch (the epoch task claim gave you). try: clan task, which tracks it");
             }
             let mut req = json!({"cmd": "submit", "msg": message, "agent": agent, "force": force});
+            if !only.is_empty() {
+                let top = std::fs::canonicalize(&h.git.top).unwrap_or_else(|_| h.git.top.clone());
+                let mut rel = vec![];
+                for p in &only {
+                    let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
+                    let abs = match (abs.parent(), abs.file_name()) {
+                        (Some(d), Some(n)) => std::fs::canonicalize(d).unwrap_or(d.to_path_buf()).join(n),
+                        _ => abs,
+                    };
+                    match abs.strip_prefix(&top) {
+                        Ok(r) => rel.push(r.to_string_lossy().replace('\\', "/")),
+                        Err(_) => return fail(format!("{p} is not in this folder ({})", top.display())),
+                    }
+                }
+                req["only"] = json!(rel);
+            }
             if let Some(t) = task {
                 req["task"] = json!(t);
                 req["epoch"] = json!(epoch);
@@ -642,7 +720,7 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
 
 pub fn need_name(n: &str) -> Res<String> {
     if !name_ok(n) {
-        return fail("--name must be lower-case letters, digits and dashes");
+        return fail("--name must be lower-case letters, digits and dashes. try: --name sai");
     }
     Ok(n.to_string())
 }
@@ -667,14 +745,14 @@ pub fn preflight(git: &Git) -> Res<String> {
     }
     let (code, b) = git.run_ok(&["symbolic-ref", "--short", "HEAD"], &[0, 1, 128])?;
     if code != 0 {
-        return fail("check out a branch first");
+        return fail("check out a branch first. try: git switch main");
     }
     if git
         .run_ok(&["remote", "get-url", "origin"], &[0, 1, 2, 128])?
         .0
         != 0
     {
-        return fail("this repo needs a remote called origin that everybody can push to");
+        return fail("this repo needs a remote called origin that everybody can push to. try: git remote add origin <url>");
     }
     Ok(b)
 }
@@ -687,7 +765,7 @@ fn cmd_create(h: &Home, name: &str, budget: i64) -> Res<()> {
         return fail(net::V03_HERE);
     }
     if h.load(daemon::SESSION).is_some() {
-        return fail("this clone is already in a session (clan sync leave)");
+        return fail("this clone is already in a session. try: clan sync status (or clan sync leave)");
     }
     fetch(git, &branch)?;
     refuse_other_sessions(git)?;
@@ -901,7 +979,7 @@ fn cmd_task(
         return ask(h, json!({"cmd": "task_status", "task": task}));
     }
     let Some(task) = task else {
-        return fail("which task?");
+        return fail("which task? try: clan sync task claim T9");
     };
     let opname = match op {
         TaskOp::Claim => "claim",
@@ -912,12 +990,20 @@ fn cmd_task(
         TaskOp::Status => unreachable!(),
     };
     let req = json!({"cmd": "task", "op": opname, "task": task, "epoch": epoch, "agent": agent, "lease": lease, "rid": rid, "wait_secs": 120});
-    let out = ask_raw(h, req, 140.0)?;
+    // Exit 0: yes. 1: no. 2: an error. 3: no answer in time (retry, same --rid).
+    let out = match ask_raw(h, req, 140.0) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("clan sync: {e}");
+            std::process::exit(2);
+        }
+    };
     if let Some(e) = out.get("err") {
         if as_json {
             println!("{out}");
         }
-        return fail(e.as_str().unwrap_or("error").to_string());
+        eprintln!("clan sync: {}", e.as_str().unwrap_or("error"));
+        std::process::exit(if out.get("unknown").is_some() { 3 } else { 2 });
     }
     if as_json {
         println!("{out}");
@@ -925,7 +1011,9 @@ fn cmd_task(
         println!("{}", out.get("ok").and_then(Value::as_str).unwrap_or(""));
     }
     if out.get("yes").and_then(Value::as_bool) == Some(false) {
-        std::process::exit(2);
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
     }
     Ok(())
 }
@@ -956,7 +1044,7 @@ pub fn ask_raw(h: &Home, mut req: Value, secs: f64) -> Res<Value> {
     match h.running() {
         None => {
             return fail(
-                "clan sync is not running here; start it in another terminal: clan sync run",
+                "clan sync is not running here. try: clan sync run (in its own terminal; ask your human if you may not start it)",
             )
         }
         Some(st) if st.get("v") != Some(&json!(2)) => {
@@ -983,7 +1071,7 @@ pub fn ask_raw(h: &Home, mut req: Value, secs: f64) -> Res<Value> {
             return Ok(out);
         }
     }
-    fail("no answer from the running clan sync; see its window")
+    fail("no answer from the running clan sync. try: look at its window, then clan sync status")
 }
 
 fn realpath_str(p: &str) -> PathBuf {
@@ -1003,7 +1091,7 @@ fn strs(v: &Value) -> Vec<String> {
 fn cmd_status(h: &Home) -> Res<()> {
     let st = h
         .running()
-        .ok_or_else(|| err("clan sync is not running here"))?;
+        .ok_or_else(|| err("clan sync is not running here. try: clan sync run (in its own terminal)"))?;
     let top = realpath_str(&h.git.top.to_string_lossy());
     let empty = Map::new();
     let seats = st.get("seats").and_then(Value::as_object).unwrap_or(&empty);

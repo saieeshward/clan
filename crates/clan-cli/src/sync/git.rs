@@ -274,6 +274,39 @@ impl Git {
         Ok((self.run_o(&["write-tree"], &o)?, idx))
     }
 
+    /// `base` with only `paths` taken from `from` (added, changed or
+    /// removed): the tree of a submit limited to those paths.
+    pub fn overlay(&self, base: &str, from: &str, paths: &[String]) -> Res<String> {
+        let idx = self.tmp_index();
+        let r = (|| -> Res<String> {
+            let o = Opt {
+                index: Some(&idx),
+                ..Default::default()
+            };
+            self.run_o(&["read-tree", base], &o)?;
+            for p in paths {
+                let entry = self.run(&["ls-tree", "-z", from, "--", p])?;
+                let entry = entry.trim_end_matches('\0');
+                match entry.split_once('\t') {
+                    Some((meta, _)) => {
+                        let f: Vec<&str> = meta.split(' ').collect();
+                        if f.len() != 3 || f[1] != "blob" {
+                            return fail(format!("{p} is not a file"));
+                        }
+                        let info = format!("{},{},{p}", f[0], f[2]);
+                        self.run_o(&["update-index", "--add", "--cacheinfo", &info], &o)?;
+                    }
+                    None => {
+                        self.run_o(&["update-index", "--force-remove", "--", p], &o)?;
+                    }
+                }
+            }
+            self.run_o(&["write-tree"], &o)
+        })();
+        let _ = std::fs::remove_file(&idx);
+        r
+    }
+
     pub fn diff(&self, a: &str, b: &str) -> Res<Vec<u8>> {
         Ok(self
             .exec(

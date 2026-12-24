@@ -304,10 +304,10 @@ def main():
             assert out['yes'] and out['epoch'] == 1, out
             r = subprocess.run([CLAN, 'sync', 'task', 'claim', 'T1', '--agent', 'c-agent', '--json'], cwd=t.dir('c'),
                                env=t.env('c'), capture_output=True, text=True)
-            assert r.returncode == 2 and 'taken by b-agent' in r.stdout, (r.returncode, r.stdout, r.stderr)
+            assert r.returncode == 1 and 'taken by b-agent' in r.stdout, (r.returncode, r.stdout, r.stderr)
             took = subprocess.run([CLAN, 'sync', 'task', 'takeover', 'T1', '--epoch', '1', '--agent', 'c-agent'],
                                   cwd=t.dir('c'), env=t.env('c'), capture_output=True, text=True)
-            assert took.returncode == 2, took.stdout + took.stderr       # b-agent is not quiet for 600 s
+            assert took.returncode == 1, took.stdout + took.stderr       # b-agent is not quiet for 600 s
             t.write('b', 'task1.txt', 'T1 work\n')
             out = t.cli('b', 'submit', '-m', 'T1 patch', '--agent', 'b-agent', '--task', 'T1', '--epoch', '1', '--done', '--wait')
             assert 'committed' in out, out
