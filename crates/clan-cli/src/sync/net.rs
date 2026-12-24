@@ -6,8 +6,9 @@
 //! links between members' daemons.
 //!
 //! A frame is a 4-byte big-endian length and zlib-compressed JSON, on one
-//! bidirectional QUIC stream per link, ALPN `clan-sync/1` (`clan-sync-join/1`
-//! for joining), as in Python clansync with iroh 2.0.0 (iroh 1.7).
+//! bidirectional QUIC stream per link, ALPN `clan-sync/2` (`clan-sync-join/2`
+//! for joining). The v0.3 ALPNs (`clan-sync/1`) are answered only to be
+//! refused with a message that says why.
 //!
 //! For tests on one machine without the internet, `CLANSYNC_LOCAL=1` turns
 //! off address lookup (DNS, pkarr), port mapping, the wait for a relay and,
@@ -27,11 +28,12 @@ use iroh_tickets::endpoint::EndpointTicket;
 use serde_json::{json, Value};
 use tokio::time::timeout;
 
-use super::daemon::Ev;
+use super::daemon::{Ev, Sess, SESSION};
+use super::gstate::{self, read_state, StateObj};
 use super::{
-    decode_ticket, encode_ticket, err, fail, fetch, join_code, join_proof, members, name_ok,
-    need_name, preflight, pub_hex, push, session_ok, signed_session, token_hex, unzlib, wall, zlib,
-    Home, Res, ALPN, ALPN_JOIN, LOCAL, MAX_FRAME, R_SESSION,
+    decode_ticket, encode_ticket, err, fail, fetch, join_code, join_proof, name_ok, need_name,
+    preflight, pub_hex, token_hex, unzlib, wall, zlib, Home, Res, ALPN, ALPN_JOIN, ALPN_JOIN_V03,
+    ALPN_V03, MAX_FRAME,
 };
 
 pub fn runtime() -> Res<tokio::runtime::Runtime> {
@@ -48,6 +50,11 @@ fn local_mode() -> bool {
 
 /// An endpoint with this member's key, for one ALPN.
 pub async fn bind(sk: &SecretKey, alpn: &[u8]) -> Res<Endpoint> {
+    bind_alpns(sk, &[alpn]).await
+}
+
+/// An endpoint for several ALPNs: v0.5 also answers v0.3, to refuse it by name.
+pub async fn bind_alpns(sk: &SecretKey, alpns: &[&[u8]]) -> Res<Endpoint> {
     let local = local_mode();
     let mut b = if local {
         Endpoint::builder(presets::Minimal)
@@ -75,7 +82,7 @@ pub async fn bind(sk: &SecretKey, alpn: &[u8]) -> Res<Endpoint> {
     }
     let ep = b
         .secret_key(sk.clone())
-        .alpns(vec![alpn.to_vec()])
+        .alpns(alpns.iter().map(|a| a.to_vec()).collect())
         .bind()
         .await
         .map_err(|e| err(format!("could not start networking: {e}")))?;
@@ -191,21 +198,37 @@ pub async fn recv_msg(r: &mut RecvStream) -> Res<Value> {
 // ---------------------------------------------------------------- invite and join
 
 pub async fn cmd_invite(h: &Home, yes: bool) -> Res<()> {
-    let st = h.load("session.json");
-    let sk = h.key()?;
-    let Some(st) = st else {
-        return fail("no session here; run clan sync create or join first");
-    };
-    if h.running().is_some() {
-        return fail(
-            "stop \"clan sync run\" in this clone first (Ctrl-C); restart it after the invite",
-        );
+    let sess: Sess = load_sess(h)?;
+    match h.running() {
+        Some(st) if st.get("v") == Some(&json!(2)) => {}
+        _ => {
+            return fail(
+                "start clan sync run in this clone first: the invite asks it to add the new member",
+            )
+        }
     }
-    let ep = bind(&sk, ALPN_JOIN).await?;
-    let r = invite(h, &st, &sk, &ep, yes).await;
+    // A key of its own: the daemon keeps this member's key and endpoint.
+    let mut b = [0u8; 32];
+    super::random(&mut b);
+    let esk = SecretKey::from_bytes(&b);
+    let ep = bind_alpns(&esk, &[ALPN_JOIN, ALPN_JOIN_V03]).await?;
+    let r = invite(h, &sess, &esk, &ep, yes).await;
     ep.close().await;
     r
 }
+
+fn load_sess(h: &Home) -> Res<Sess> {
+    if let Some(s) = h.load_as::<Sess>(SESSION) {
+        return Ok(s);
+    }
+    if h.load("session.json").is_some() {
+        return fail(V03_HERE);
+    }
+    fail("no session here; run clan sync create or join first")
+}
+
+/// Said when a clone or ticket belongs to a v0.3 session.
+pub const V03_HERE: &str = "this clone is in a clan sync v0.3 session (Python clansync, or clan before protocol v0.5); this clan speaks v0.5 and cannot run it. Use clansync for that session, or leave it (clansync leave) and start or join a v0.5 one";
 
 enum Step {
     Retry(String),
@@ -230,12 +253,11 @@ async fn within<T, E: std::fmt::Display>(
     }
 }
 
-async fn invite(h: &Home, st: &Value, sk: &SecretKey, ep: &Endpoint, yes: bool) -> Res<()> {
-    let s0 = &st["s"];
+async fn invite(h: &Home, sess: &Sess, sk: &SecretKey, ep: &Endpoint, yes: bool) -> Res<()> {
     let secret = token_hex(16);
     let ends = wall() + 3600.0;
     let ep_ticket = EndpointTicket::new(my_addr(ep)).to_string();
-    let ticket = encode_ticket(&ep_ticket, &secret, s0["id"].as_str().unwrap_or(""));
+    let ticket = encode_ticket(&ep_ticket, &secret, &sess.id, Some(gstate::PROTO));
     println!("Send this ticket to ONE person, privately. It works once, for the next hour, while this stays open:\n");
     println!("  {ticket}\n\nWaiting for them to join ...");
     while wall() < ends {
@@ -243,7 +265,7 @@ async fn invite(h: &Home, st: &Value, sk: &SecretKey, ep: &Endpoint, yes: bool) 
         let Ok(Some(inc)) = timeout(left, ep.accept()).await else {
             break;
         };
-        match one_join(h, st, sk, &secret, inc, yes).await {
+        match one_join(h, sk, &secret, inc, yes).await {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(Step::Retry(e)) => println!("  a join attempt failed ({e}); still waiting"),
@@ -255,51 +277,38 @@ async fn invite(h: &Home, st: &Value, sk: &SecretKey, ep: &Endpoint, yes: bool) 
 
 async fn one_join(
     h: &Home,
-    st: &Value,
     sk: &SecretKey,
     secret: &str,
     inc: iroh::endpoint::Incoming,
     yes: bool,
 ) -> Result<bool, Step> {
-    let git = &h.git;
     let accepting = inc.accept().map_err(retry)?;
     let conn: Connection = within(20, accepting).await?;
+    if conn.alpn() != ALPN_JOIN {
+        println!("  refused a join from clansync v0.3 (Python): this session runs clan sync v0.5");
+        conn.close(VarInt::from_u32(2), V03_THERE.as_bytes());
+        return Ok(false);
+    }
     let (mut send, mut recv) = within(20, conn.accept_bi()).await?;
     let m = within(20, recv_msg(&mut recv)).await?;
     let key = key_hex(&conn.remote_id());
-    let proof = match m.get("proof") {
-        Some(Value::String(p)) => p.clone(),
-        Some(x) => x.to_string(),
-        None => "None".into(),
-    };
+    let proof = m.get("proof").and_then(Value::as_str).unwrap_or("");
     if !constant_eq(proof.as_bytes(), join_proof(secret, &key).as_bytes()) {
         println!("  refused a connection with a wrong ticket");
         conn.close(VarInt::from_u32(1), b"bad ticket");
         return Ok(false);
     }
-    let name = match m.get("name") {
-        Some(Value::String(n)) => n.clone(),
-        _ => "None".into(),
-    };
-    let s0 = &st["s"];
-    fetch(git, s0["branch"].as_str().unwrap_or("")).map_err(fatal)?;
-    let cur = git
-        .read_note(&format!("{LOCAL}r/session"))
-        .unwrap_or(Value::Null);
-    let known: Vec<String> = members(s0).into_iter().map(|x| x.1).collect();
-    if !session_ok(&cur, &known) {
-        return Err(fatal(err(
-            "the session in git is not signed by a known member",
-        )));
-    }
-    let cur_members = members(&cur);
-    if !name_ok(&name) || cur_members.iter().any(|(n, k)| *n == name || *k == key) {
-        conn.close(VarInt::from_u32(1), b"name or key already taken");
-        println!("  refused {name:?}: name or key already taken");
+    let name = m
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !name_ok(&name) {
+        conn.close(VarInt::from_u32(1), b"bad name");
         return Ok(false);
     }
     let nonce = token_hex(16);
-    send_msg(&mut send, &json!({ "nonce": nonce }))
+    send_msg(&mut send, &json!({ "nonce": nonce, "v": gstate::PROTO }))
         .await
         .map_err(retry)?;
     let code = join_code(&pub_hex(sk), &key, &nonce);
@@ -322,33 +331,38 @@ async fn one_join(
         conn.close(VarInt::from_u32(1), b"not approved");
         return Err(fatal(err("not approved; the ticket is now void")));
     }
-    let mut next = cur.clone();
-    next["n"] = json!(cur["n"].as_i64().unwrap_or(0) + 1);
-    next["members"][&name] = json!(key);
-    let mut order = cur["order"].as_array().cloned().unwrap_or_default();
-    order.push(json!(name));
-    next["order"] = Value::Array(order);
-    let s = signed_session(sk, &next);
-    let old = git.rev(&format!("{LOCAL}r/session"));
-    let parents: Vec<&str> = old.iter().map(String::as_str).collect();
-    let c = git.note(&s, &parents).map_err(fatal)?;
-    push(
-        git,
-        &[format!("{c}:{R_SESSION}")],
-        &[(R_SESSION, old.as_deref())],
-    )
-    .map_err(fatal)?;
-    let mut st2 = st.clone();
-    st2["rev"] = json!(c);
-    st2["s"] = s.clone();
-    h.save("session.json", &st2).map_err(fatal)?;
-    send_msg(&mut send, &json!({"rev": c, "s": s}))
+    println!("Adding '{name}' (the leader writes the new member list to GitHub) ...");
+    let req = json!({"cmd": "member_add", "name": name, "key": key, "wait_secs": 150});
+    let h2 = Home {
+        git: h.git.clone(),
+        dir: h.dir.clone(),
+    };
+    let out = tokio::task::spawn_blocking(move || super::ask_value(&h2, req, 170.0))
         .await
-        .map_err(retry)?;
+        .map_err(|e| fatal(err(e.to_string())))?;
+    let out = match out {
+        Ok(v) => v,
+        Err(e) => {
+            conn.close(VarInt::from_u32(1), b"could not add");
+            return Err(fatal(e));
+        }
+    };
+    let rs: Value =
+        serde_json::from_str(out.as_str().unwrap_or("")).map_err(|e| fatal(err(e.to_string())))?;
+    send_msg(
+        &mut send,
+        &json!({"v": gstate::PROTO, "rev": rs["rev"], "s": rs["s"]}),
+    )
+    .await
+    .map_err(retry)?;
     let _ = timeout(Duration::from_secs(15), recv_msg(&mut recv)).await;
-    println!("'{name}' is in. Now both of you: clan sync run");
+    println!("'{name}' is in. They run: clan sync run");
     Ok(true)
 }
+
+/// Said to a v0.3 (Python) clansync that tries to join a v0.5 session.
+pub const V03_THERE: &str =
+    "this session runs clan sync v0.5 (protocol 2): join it with clan sync join, not clansync";
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -359,9 +373,15 @@ pub async fn cmd_join(h: &Home, ticket: &str, name: &str) -> Res<()> {
     let name = need_name(name)?;
     let branch = preflight(git)?;
     if h.load("session.json").is_some() {
+        return fail(V03_HERE);
+    }
+    if h.load(SESSION).is_some() {
         return fail("this clone is already in a session (clan sync leave)");
     }
-    let (ep_t, k, id) = decode_ticket(ticket)?;
+    let (ep_t, k, id, v) = decode_ticket(ticket)?;
+    if v != Some(gstate::PROTO) {
+        return fail("that ticket is for a clan sync v0.3 session (Python clansync, or clan before protocol v0.5). This clan speaks v0.5 and cannot join it: join with clansync, or ask for an invite to a v0.5 session");
+    }
     let addr = ep_t
         .parse::<EndpointTicket>()
         .map_err(|_| err("that ticket is damaged; copy all of it"))?
@@ -396,7 +416,7 @@ async fn join(
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err(format!("{e}")))?;
         send_msg(
             &mut send,
-            &json!({"name": name, "proof": join_proof(k, &me)}),
+            &json!({"name": name, "proof": join_proof(k, &me), "v": gstate::PROTO}),
         )
         .await?;
         let m = timeout(Duration::from_secs(45), recv_msg(&mut recv))
@@ -414,44 +434,74 @@ async fn join(
         let m = timeout(Duration::from_secs(600), recv_msg(&mut recv))
             .await
             .map_err(|_| err("TimeoutError"))??;
-        Ok::<_, anyhow::Error>((conn, send, inviter, m))
+        Ok::<_, anyhow::Error>((conn, send, m))
     };
-    let (_conn, mut send, inviter, m) = talk.await.map_err(|e| {
+    let (_conn, mut send, m) = talk.await.map_err(|e| {
         err(format!(
             "could not join ({e}). Is \"clan sync invite\" still open on the other side? Was the name taken?"
         ))
     })?;
-    let s = m.get("s").cloned().unwrap_or(Value::Null);
-    if !session_ok(&s, std::slice::from_ref(&inviter))
-        || s["id"].as_str() != Some(id)
-        || s["members"].get(name).and_then(Value::as_str) != Some(me.as_str())
+    let s: StateObj = serde_json::from_value(m.get("s").cloned().unwrap_or(Value::Null))
+        .map_err(|_| err("the reply was not a valid membership"))?;
+    let rev = m
+        .get("rev")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if s.clan_sync != gstate::PROTO
+        || s.id != id
+        || !s.members.iter().any(|(n, k)| n == name && *k == me)
+        || !s.signed_by_one_of(&s.keys())
     {
         return fail("the reply was not a valid membership");
     }
-    if s["branch"].as_str() != Some(branch) {
+    if s.branch != branch {
         return fail(format!(
             "check out branch '{}' first, then ask for a new invite",
-            s["branch"].as_str().unwrap_or("")
+            s.branch
         ));
     }
+    // the state must be on GitHub, as the reply says
+    let mut found = false;
+    for _ in 0..10 {
+        fetch(&h.git, branch)?;
+        if read_state(&h.git, &rev).is_some_and(|(x, _)| x == s) {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    if !found {
+        return fail("the new member list is not on GitHub; ask for a new invite");
+    }
+    fresh_clone_state(h)?;
     h.save(
-        "session.json",
-        &json!({"me": name, "rev": m.get("rev").cloned().unwrap_or(Value::Null), "s": s}),
+        SESSION,
+        &Sess {
+            v: gstate::PROTO,
+            me: name.into(),
+            id: s.id.clone(),
+            branch: s.branch.clone(),
+            budget: s.budget,
+            genesis: s.genesis.clone(),
+            rev,
+        },
     )?;
     let _ = send_msg(&mut send, &json!({"ok": true})).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let order: Vec<String> = s["order"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let names: Vec<&str> = s.members.iter().map(|x| x.0.as_str()).collect();
     println!(
         "You are in, with: {}.\nNext: clan sync run",
-        order.join(", ")
+        names.join(", ")
     );
+    Ok(())
+}
+
+/// A clone that starts or joins a session starts with no fence and no log.
+pub fn fresh_clone_state(h: &Home) -> Res<()> {
+    let _ = std::fs::remove_file(h.path(super::daemon::FENCE));
+    h.git
+        .run_ok(&["update-ref", "-d", gstate::L_LOG], &[0, 1])?;
     Ok(())
 }
 
@@ -506,6 +556,11 @@ pub async fn accept_loop(ep: Endpoint, sh: Arc<Shared>) {
                     .await
                     .ok()?
                     .ok()?;
+                if conn.alpn() == ALPN_V03 {
+                    sh.send(Ev::V03(key_hex(&conn.remote_id())));
+                    conn.close(VarInt::from_u32(2), V03_THERE.as_bytes());
+                    return None;
+                }
                 let Some(name) = sh.name_of(&key_hex(&conn.remote_id())) else {
                     sh.send(Ev::PollSoon); // maybe a member I have not heard of yet
                     conn.close(VarInt::from_u32(1), b"not a member");
@@ -552,7 +607,8 @@ pub async fn dial_loop(ep: Endpoint, sh: Arc<Shared>, name: String) {
                     back = 1.0;
                     serve_link(sh.clone(), conn, send, recv, name.clone()).await;
                 }
-                None => back = (back * 2.0).min(30.0),
+                // short: a member that restarts is back within seconds
+                None => back = (back * 2.0).min(5.0),
             }
         }
         let mut j = [0u8; 1];

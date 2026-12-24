@@ -3,24 +3,32 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `clan sync`: several people and their agents edit one git repo at the
-//! same time, over the internet. A port of Python clansync (CLAN sync
-//! protocol v0.3) that talks to it: same wire protocol, tickets, signatures
-//! and files on disk, so members may run either.
+//! same time, over the internet. Protocol v0.5 (`design/fast-path-v0.5.md`):
+//! a leader holds a lease on GitHub's `refs/clan/state`, replicates a log of
+//! changes and task events to every member, and answers once every member
+//! has stored an entry (one round trip) or once GitHub holds it.
+//!
+//! v0.5 does not talk to v0.3 (Python clansync, and clan before v0.5): it
+//! refuses their sessions, tickets and connections with a message that
+//! says so, and they refuse its sessions (a marker in `refs/clan/session`).
 //!
 //! ```text
 //! clan sync create --name sai              start a session in this git repo
-//! clan sync invite                         let one more person in
+//! clan sync invite                         let one more person in (needs clan sync run)
 //! clan sync join TICKET --name shrey       join, inside your own clone of the same repo
 //! clan sync run [--auto 5] [--check CMD]   stay connected and in sync; Ctrl-C to stop
-//! clan sync submit -m "what I did" [--agent NAME]
-//! clan sync status | resolve | leave [--force]
+//! clan sync submit -m "what I did" [--agent NAME] [--task T --epoch E [--done]] [--wait]
+//! clan sync task claim|takeover|beat|done|release|status TASK [--epoch E] [--agent A]
+//! clan sync status | resolve | leave [--force] | remove NAME | refound --name NAME
 //! clan sync seat add AGENT [--path DIR]    one more folder, for a local agent
 //! clan sync seat list | seat remove AGENT [--force]
 //! ```
 
 pub mod daemon;
 pub mod durable;
+pub mod folders;
 pub mod git;
+pub mod gstate;
 pub mod net;
 pub mod proto;
 pub mod pyjson;
@@ -47,16 +55,13 @@ pub fn fail<T>(msg: impl Into<String>) -> Res<T> {
     Err(err(msg))
 }
 
-pub const LEASE: f64 = 90.0;
-pub const RENEW: f64 = 20.0;
-pub const HB: f64 = 2.0;
-pub const SILENT: f64 = 10.0;
-pub const ALPN: &[u8] = b"clan-sync/1";
-pub const ALPN_JOIN: &[u8] = b"clan-sync-join/1";
+pub const ALPN: &[u8] = b"clan-sync/2";
+pub const ALPN_JOIN: &[u8] = b"clan-sync-join/2";
+/// What v0.3 (Python clansync) speaks; a v0.5 daemon refuses it by name.
+pub const ALPN_V03: &[u8] = b"clan-sync/1";
+pub const ALPN_JOIN_V03: &[u8] = b"clan-sync-join/1";
 pub const MAX_FRAME: usize = 16 << 20;
 pub const MAX_PATCH: usize = 8 << 20;
-pub const R_LEASE: &str = "refs/clan/lease";
-pub const R_SESSION: &str = "refs/clan/session";
 pub const R_BOX: &str = "refs/clan/box/";
 pub const LOCAL: &str = "refs/clan-sync/";
 
@@ -132,46 +137,6 @@ pub fn verify(key: &str, sig: &str, body: &[Value]) -> bool {
     };
     k.verify(pyjson::h(body).as_bytes(), &Signature::from_bytes(&s))
         .is_ok()
-}
-
-fn without(v: &Value, key: &str) -> Value {
-    match v {
-        Value::Object(m) => {
-            let mut m = m.clone();
-            m.remove(key);
-            Value::Object(m)
-        }
-        x => x.clone(),
-    }
-}
-
-/// A session (the member list) signed by `sk`.
-pub fn signed_session(sk: &SecretKey, s: &Value) -> Value {
-    let mut s = without(s, "sig");
-    s["by"] = json!(pub_hex(sk));
-    let sig = sign(sk, std::slice::from_ref(&s));
-    s["sig"] = json!(sig);
-    s
-}
-
-/// Is `s` a session signed by one of `signers`?
-pub fn session_ok(s: &Value, signers: &[String]) -> bool {
-    let Some(by) = s.get("by").and_then(Value::as_str) else {
-        return false;
-    };
-    let sig = s.get("sig").and_then(Value::as_str).unwrap_or("");
-    s.is_object() && signers.iter().any(|k| k == by) && verify(by, sig, &[without(s, "sig")])
-}
-
-pub fn members(s: &Value) -> Vec<(String, String)> {
-    s.get("members")
-        .and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// The join proof a joiner sends: it knows the ticket's secret and owns its key.
@@ -284,14 +249,18 @@ pub fn unzlib(b: &[u8], limit: usize) -> Res<Vec<u8>> {
 // ---------------------------------------------------------------- tickets
 
 /// An invite ticket: urlsafe base64 (padded) of zlib of `{"ep", "k", "id"}`.
-pub fn encode_ticket(ep: &str, k: &str, id: &str) -> String {
+pub fn encode_ticket(ep: &str, k: &str, id: &str, v: Option<i64>) -> String {
     use base64::Engine;
-    let t = serde_json::to_string(&json!({"ep": ep, "k": k, "id": id})).unwrap_or_default();
+    let mut t = json!({"ep": ep, "k": k, "id": id});
+    if let Some(v) = v {
+        t["v"] = json!(v);
+    }
+    let t = serde_json::to_string(&t).unwrap_or_default();
     base64::engine::general_purpose::URL_SAFE.encode(zlib(t.as_bytes(), 9))
 }
 
-/// (endpoint ticket, secret, session id).
-pub fn decode_ticket(t: &str) -> Res<(String, String, String)> {
+/// (endpoint ticket, secret, session id, protocol: None for v0.3).
+pub fn decode_ticket(t: &str) -> Res<(String, String, String, Option<i64>)> {
     use base64::Engine;
     let damaged = || err("that ticket is damaged; copy all of it");
     let t = t.trim();
@@ -309,7 +278,12 @@ pub fn decode_ticket(t: &str) -> Res<(String, String, String)> {
             .map(String::from)
             .ok_or_else(damaged)
     };
-    Ok((f("ep")?, f("k")?, f("id")?))
+    Ok((
+        f("ep")?,
+        f("k")?,
+        f("id")?,
+        v.get("v").and_then(Value::as_i64),
+    ))
 }
 
 // ---------------------------------------------------------------- home: the state on disk
@@ -446,6 +420,16 @@ pub enum SeatOp {
     Remove,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum TaskOp {
+    Claim,
+    Takeover,
+    Beat,
+    Done,
+    Release,
+    Status,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum SyncCmd {
     /// Start a session in this git repo.
@@ -487,6 +471,47 @@ pub enum SyncCmd {
         agent: String,
         #[arg(long)]
         force: bool,
+        /// The change is work on this task (needs --epoch).
+        #[arg(long)]
+        task: Option<String>,
+        /// The epoch the task is yours at (from task claim).
+        #[arg(long)]
+        epoch: Option<u64>,
+        /// The change finishes the task.
+        #[arg(long, requires = "task")]
+        done: bool,
+        /// Wait until the change is committed (or refused), and say how long it took.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Tasks: who works on what, decided by the clan log.
+    Task {
+        op: TaskOp,
+        task: Option<String>,
+        /// The epoch the task is yours at (takeover: the epoch you take over from).
+        #[arg(long)]
+        epoch: Option<u64>,
+        #[arg(long, default_value = "")]
+        agent: String,
+        /// Claim: seconds of silence after which others may take over (default 600).
+        #[arg(long)]
+        lease: Option<i64>,
+        /// Request id, to retry a request whose answer was lost: it is never done twice.
+        #[arg(long)]
+        rid: Option<String>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take a member off the member list (the leader writes it to GitHub).
+    Remove { name: String },
+    /// Rule 11: when every member is gone for good, start the session again
+    /// from GitHub's clan log, with you as its only member.
+    Refound {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        yes: bool,
     },
     /// Show the session, open changes and pauses.
     Status,
@@ -533,6 +558,7 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
         SyncCmd::Join { .. } => Some("join"),
         SyncCmd::Run { .. } => Some("run"),
         SyncCmd::Leave { .. } => Some("leave"),
+        SyncCmd::Refound { .. } => Some("refound"),
         _ => None,
     };
     if let (true, Some(w)) = (h.git.linked, what) {
@@ -568,10 +594,40 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
             message,
             agent,
             force,
-        } => ask(
+            task,
+            epoch,
+            done,
+            wait,
+        } => {
+            if task.is_some() && epoch.is_none() {
+                return fail("--task needs --epoch (the epoch task claim gave you)");
+            }
+            let mut req = json!({"cmd": "submit", "msg": message, "agent": agent, "force": force});
+            if let Some(t) = task {
+                req["task"] = json!(t);
+                req["epoch"] = json!(epoch);
+                req["done"] = json!(done);
+            }
+            if wait {
+                req["wait"] = json!(true);
+                req["wait_secs"] = json!(300);
+            }
+            ask(&h, req)
+        }
+        SyncCmd::Task {
+            op,
+            task,
+            epoch,
+            agent,
+            lease,
+            rid,
+            json,
+        } => cmd_task(&h, op, task, epoch, &agent, lease, rid, json),
+        SyncCmd::Remove { name } => ask(
             &h,
-            json!({"cmd": "submit", "msg": message, "agent": agent, "force": force}),
+            json!({"cmd": "member_remove", "name": name, "wait_secs": 150}),
         ),
+        SyncCmd::Refound { name, yes } => cmd_refound(&h, &name, yes),
         SyncCmd::Resolve => ask(&h, json!({"cmd": "resolve"})),
         SyncCmd::Status => cmd_status(&h),
         SyncCmd::Seat {
@@ -628,30 +684,282 @@ fn cmd_create(h: &Home, name: &str, budget: i64) -> Res<()> {
     let name = need_name(name)?;
     let branch = preflight(git)?;
     if h.load("session.json").is_some() {
+        return fail(net::V03_HERE);
+    }
+    if h.load(daemon::SESSION).is_some() {
         return fail("this clone is already in a session (clan sync leave)");
     }
     fetch(git, &branch)?;
-    if git.rev(&format!("{LOCAL}r/session")).is_some() {
-        return fail("this repo already has a session; ask a member for an invite");
+    refuse_other_sessions(git)?;
+    let Some(genesis) = git.rev(&format!("{LOCAL}main")) else {
+        return fail(format!(
+            "origin has no branch '{branch}' yet; push it first (git push -u origin {branch})"
+        ));
+    };
+    let head = git.rev("HEAD").unwrap_or_default();
+    if head != genesis && !git.is_ancestor(&head, &genesis) {
+        return fail(format!(
+            "your '{branch}' has commits origin does not: push them first (git push), so the session starts from what everybody has"
+        ));
     }
     let sk = h.key()?;
-    let mut members = Map::new();
-    members.insert(name.clone(), json!(pub_hex(&sk)));
-    let s = signed_session(
-        &sk,
-        &json!({"n": 1, "id": token_hex(8), "branch": branch, "budget": budget, "members": members, "order": [name]}),
+    let id = token_hex(8);
+    let s = found(git, &sk, &name, &id, &branch, budget, &genesis, 1, None)?;
+    net::fresh_clone_state(h)?;
+    h.save(
+        daemon::SESSION,
+        &daemon::Sess {
+            v: gstate::PROTO,
+            me: name,
+            id,
+            branch: branch.clone(),
+            budget,
+            genesis,
+            rev: s,
+        },
+    )?;
+    println!("Session created on branch '{branch}' (clan sync v0.5). Changes will land on origin/{branch}.\nNext: clan sync run, then clan sync invite");
+    Ok(())
+}
+
+/// Refuse to start a session where one exists: v0.3 (refs/clan/session
+/// without our marker) or v0.5 (refs/clan/state).
+fn refuse_other_sessions(git: &Git) -> Res<()> {
+    if let Some(r) = git.rev(&format!("{LOCAL}r/session")) {
+        let note = git.read_note(&r).unwrap_or(Value::Null);
+        if note.get("clan_sync") != Some(&json!(gstate::PROTO)) {
+            return fail("this repo has a clan sync v0.3 session (Python clansync, or clan before protocol v0.5); this clan speaks v0.5 and cannot join it. Use clansync, or delete refs/clan/* on origin once that session is over");
+        }
+    }
+    if git.rev(&format!("{LOCAL}r/state")).is_some() {
+        return fail("this repo already has a session; ask a member for an invite (or, if every member is gone for good: clan sync refound)");
+    }
+    Ok(())
+}
+
+/// Write and push the first state of a session (create and refound).
+#[allow(clippy::too_many_arguments)]
+fn found(
+    git: &Git,
+    sk: &SecretKey,
+    name: &str,
+    id: &str,
+    branch: &str,
+    budget: i64,
+    genesis: &str,
+    term: u64,
+    exp: Option<&str>,
+) -> Res<String> {
+    let obj = gstate::StateObj {
+        clan_sync: gstate::PROTO,
+        id: id.into(),
+        branch: branch.into(),
+        budget,
+        genesis: genesis.into(),
+        term,
+        leader: None,
+        nonce: String::new(),
+        released: true,
+        members: vec![(name.to_string(), pub_hex(sk))],
+        ctrs: Default::default(),
+        incs: Default::default(),
+        log: gstate::LogRef {
+            n: 0,
+            tip: genesis.into(),
+        },
+        seq: token_hex(8),
+        at: wall() as i64,
+        by: String::new(),
+        sig: String::new(),
+    };
+    let (c, _) = gstate::write_state(git, sk, obj, None)?;
+    let mark_old = git.rev(&format!("{LOCAL}r/session"));
+    let mark = match &mark_old {
+        Some(m) => m.clone(),
+        None => git.note(&gstate::marker(), &[])?,
+    };
+    let mut refs = vec![format!("{c}:{}", gstate::R_STATE)];
+    let mut leases = vec![(gstate::R_STATE, exp)];
+    if mark_old.is_none() {
+        refs.push(format!("{mark}:{}", gstate::R_MARK));
+        leases.push((gstate::R_MARK, None));
+    }
+    push(git, &refs, &leases)?;
+    git.run(&["update-ref", gstate::L_STATE, &c])?;
+    Ok(c)
+}
+
+/// Rule 11: re-found the session from GitHub's clan log.
+fn cmd_refound(h: &Home, name: &str, yes: bool) -> Res<()> {
+    let git = &h.git;
+    let name = need_name(name)?;
+    let branch = preflight(git)?;
+    if h.running().is_some() {
+        return fail("stop clan sync run first");
+    }
+    fetch(git, &branch)?;
+    let actual = git.rev(&format!("{LOCAL}r/state"));
+    // the newest state that parses, skipping garbage written over it
+    let mut cur = actual.clone();
+    let mut found_state = None;
+    for _ in 0..1000 {
+        let Some(r) = cur.clone() else { break };
+        if let Some((obj, _)) = gstate::read_state(git, &r) {
+            found_state = Some(obj);
+            break;
+        }
+        cur = git
+            .run(&["rev-parse", "-q", "--verify", &format!("{r}^2")])
+            .ok();
+    }
+    let Some(old) = found_state else {
+        return fail(
+            "there is no clan sync v0.5 state on origin to re-found from; use clan sync create",
+        );
+    };
+    let tip = old.log.tip.clone();
+    git.run(&["cat-file", "-e", &format!("{tip}^{{commit}}")])
+        .map_err(|_| err("the clan log on origin is not complete; cannot re-found from it"))?;
+    let names: Vec<&str> = old.members.iter().map(|x| x.0.as_str()).collect();
+    println!(
+        "Re-founding the session on '{}' from GitHub's clan log ({} entries, at {}).\nThe members ({}) will have to join again. Entries they confirmed but never pushed to GitHub are lost.",
+        old.branch,
+        old.log.n,
+        &tip[..tip.len().min(8)],
+        names.join(", ")
     );
-    let c = git.note(&s, &[])?;
-    push(git, &[format!("{c}:{R_SESSION}")], &[(R_SESSION, None)])?;
-    h.save("session.json", &json!({"me": name, "rev": c, "s": s}))?;
-    println!("Session created on branch '{branch}'. Changes will land on origin/{branch}.\nNext: clan sync invite");
+    if old.branch != branch {
+        return fail(format!("check out '{}' first", old.branch));
+    }
+    if !yes {
+        use std::io::Write;
+        print!("Every member is gone for good? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut l = String::new();
+        let _ = std::io::stdin().read_line(&mut l);
+        if l.trim().to_lowercase() != "y" {
+            return fail("not re-founded");
+        }
+    }
+    let sk = h.key()?;
+    let id = token_hex(8);
+    let rev = found(
+        git,
+        &sk,
+        &name,
+        &id,
+        &branch,
+        old.budget,
+        &tip,
+        old.term + 1,
+        actual.as_deref(),
+    )?;
+    let gm = git.rev(&format!("{LOCAL}main"));
+    if gm.as_deref() != Some(tip.as_str()) && gm.as_deref().is_none_or(|m| git.is_ancestor(m, &tip))
+    {
+        let _ = push(
+            git,
+            &[format!("{tip}:refs/heads/{branch}")],
+            &[(&format!("refs/heads/{branch}"), gm.as_deref())],
+        );
+    }
+    let _ = std::fs::remove_file(h.path("session.json"));
+    net::fresh_clone_state(h)?;
+    h.save(
+        daemon::SESSION,
+        &daemon::Sess {
+            v: gstate::PROTO,
+            me: name,
+            id,
+            branch,
+            budget: old.budget,
+            genesis: tip,
+            rev,
+        },
+    )?;
+    println!("Re-founded. Next: clan sync run, then clan sync invite each member again");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_task(
+    h: &Home,
+    op: TaskOp,
+    task: Option<String>,
+    epoch: Option<u64>,
+    agent: &str,
+    lease: Option<i64>,
+    rid: Option<String>,
+    as_json: bool,
+) -> Res<()> {
+    if op == TaskOp::Status {
+        return ask(h, json!({"cmd": "task_status", "task": task}));
+    }
+    let Some(task) = task else {
+        return fail("which task?");
+    };
+    let opname = match op {
+        TaskOp::Claim => "claim",
+        TaskOp::Takeover => "takeover",
+        TaskOp::Beat => "beat",
+        TaskOp::Done => "done",
+        TaskOp::Release => "release",
+        TaskOp::Status => unreachable!(),
+    };
+    let req = json!({"cmd": "task", "op": opname, "task": task, "epoch": epoch, "agent": agent, "lease": lease, "rid": rid, "wait_secs": 120});
+    let out = ask_raw(h, req, 140.0)?;
+    if let Some(e) = out.get("err") {
+        if as_json {
+            println!("{out}");
+        }
+        return fail(e.as_str().unwrap_or("error").to_string());
+    }
+    if as_json {
+        println!("{out}");
+    } else {
+        println!("{}", out.get("ok").and_then(Value::as_str).unwrap_or(""));
+    }
+    if out.get("yes").and_then(Value::as_bool) == Some(false) {
+        std::process::exit(2);
+    }
     Ok(())
 }
 
 /// Hand one command to the running daemon through its inbox; print its answer.
-fn ask(h: &Home, mut req: Value) -> Res<()> {
-    if h.running().is_none() {
-        return fail("clan sync is not running here; start it in another terminal: clan sync run");
+fn ask(h: &Home, req: Value) -> Res<()> {
+    let secs = req
+        .get("wait_secs")
+        .and_then(Value::as_f64)
+        .map(|s| s + 20.0)
+        .unwrap_or(60.0);
+    let out = ask_value(h, req, secs)?;
+    println!("{}", out.as_str().unwrap_or(""));
+    Ok(())
+}
+
+/// The daemon's `ok` answer, or its error.
+pub fn ask_value(h: &Home, req: Value, secs: f64) -> Res<Value> {
+    let out = ask_raw(h, req, secs)?;
+    if let Some(e) = out.get("err") {
+        return fail(e.as_str().unwrap_or("error").to_string());
+    }
+    Ok(out.get("ok").cloned().unwrap_or(json!("")))
+}
+
+/// The daemon's whole answer.
+pub fn ask_raw(h: &Home, mut req: Value, secs: f64) -> Res<Value> {
+    match h.running() {
+        None => {
+            return fail(
+                "clan sync is not running here; start it in another terminal: clan sync run",
+            )
+        }
+        Some(st) if st.get("v") != Some(&json!(2)) => {
+            return fail(
+                "the clan sync running here is v0.3 (Python clansync); this clan speaks v0.5",
+            )
+        }
+        _ => {}
     }
     let ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -660,15 +968,14 @@ fn ask(h: &Home, mut req: Value) -> Res<()> {
     let n = format!("{ns}-{}", token_hex(3));
     req["top"] = json!(h.git.top.to_string_lossy());
     h.save(&format!("inbox/{n}.json"), &req)?;
-    for _ in 0..600 {
-        std::thread::sleep(Duration::from_millis(100));
+    let end = std::time::Instant::now() + Duration::from_secs_f64(secs);
+    let mut wait = Duration::from_millis(2);
+    while std::time::Instant::now() < end {
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_millis(50));
         if let Some(out) = h.load(&format!("inbox/{n}.out")) {
             let _ = std::fs::remove_file(h.path(&format!("inbox/{n}.out")));
-            if let Some(e) = out.get("err") {
-                return fail(e.as_str().unwrap_or("error").to_string());
-            }
-            println!("{}", out.get("ok").and_then(Value::as_str).unwrap_or(""));
-            return Ok(());
+            return Ok(out);
         }
     }
     fail("no answer from the running clan sync; see its window")
@@ -720,12 +1027,37 @@ fn cmd_status(h: &Home) -> Res<()> {
         s("branch"),
         &main[..main.len().min(8)]
     );
-    let leader = st.get("leader").and_then(Value::as_str).unwrap_or("None");
+    let leader = st
+        .get("leader")
+        .and_then(Value::as_str)
+        .unwrap_or("none yet");
+    let n = |k: &str| st.get(k).and_then(Value::as_u64).unwrap_or(0);
     println!(
-        "landing changes: {leader}{}   accepted, about to land: {}",
-        if s("role") == "S" { " (you)" } else { "" },
-        st.get("draft").cloned().unwrap_or(json!(0))
+        "leader: {leader}{} (term {})   log: {} entries, {} committed, {} on GitHub   members: {}",
+        if s("role") == "L" { " (you)" } else { "" },
+        n("term"),
+        n("log"),
+        n("commit"),
+        n("g"),
+        strs(st.get("members").unwrap_or(&Value::Null)).join(", ")
     );
+    if s("role") == "L" {
+        let fast = st.get("fast").and_then(Value::as_bool).unwrap_or(false);
+        println!(
+            "  commits: {}",
+            if fast {
+                "fast (every member acks)"
+            } else {
+                "slow (through GitHub)"
+            }
+        );
+    }
+    if let Some(r) = st.get("refused").and_then(Value::as_str) {
+        println!("  ALARM: GitHub refuses the clan state: {r}");
+    }
+    if st.get("restored").and_then(Value::as_bool).unwrap_or(false) {
+        println!("  restored from a backup or copy: syncing from a member before it acks or leads");
+    }
     if let Some(p) = st.get("peers").and_then(Value::as_object) {
         for (n, x) in p {
             println!("  {n}: {}", x.as_str().unwrap_or(""));
@@ -794,6 +1126,9 @@ pub struct StateFile {
     pub tombs: IndexMap<String, String>,
     #[serde(default)]
     pub seats: IndexMap<String, SeatState>,
+    /// change id -> the task it is a patch of ({task, epoch, done, agent})
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub tags: IndexMap<String, Value>,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone)]
@@ -860,9 +1195,6 @@ fn cmd_seat(
 }
 
 fn cmd_leave(h: &Home, force: bool) -> Res<()> {
-    if h.running().is_some() {
-        return fail("stop clan sync run first");
-    }
     let d: StateFile = h.load_as("state.json").unwrap_or_default();
     if !d.seats.is_empty() && !force {
         let names: Vec<&str> = d.seats.keys().map(String::as_str).collect();
@@ -870,6 +1202,22 @@ fn cmd_leave(h: &Home, force: bool) -> Res<()> {
             "this clone has seats ({}); remove them first (clan sync seat remove NAME), or: clan sync leave --force",
             names.join(", ")
         ));
+    }
+    let v05 = h.load(daemon::SESSION).is_some();
+    if h.running().is_some() {
+        if !v05 {
+            return fail("stop clan sync run first");
+        }
+        println!("Taking you off the member list ...");
+        ask(h, json!({"cmd": "leave", "wait_secs": 150}))?;
+        for _ in 0..200 {
+            if h.running().is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    } else if v05 && !force {
+        return fail("start clan sync run first, so the others take you off the member list (or: clan sync leave --force, and a member runs clan sync remove NAME)");
     }
     for (n, x) in &d.seats {
         let (code, _) = h
@@ -886,9 +1234,17 @@ fn cmd_leave(h: &Home, force: bool) -> Res<()> {
     if !d.pending.is_empty() || d.seats.values().any(|x| !x.pending.is_empty()) {
         println!("Note: you had changes that never landed. Your files still contain them.");
     }
-    for f in ["session.json", "state.json", "status.json", "key.json"] {
+    for f in [
+        daemon::SESSION,
+        "session.json",
+        "state.json",
+        "status.json",
+        "key.json",
+        daemon::FENCE,
+    ] {
         let _ = std::fs::remove_file(h.path(f));
     }
+    let _ = h.git.run_ok(&["update-ref", "-d", gstate::L_LOG], &[0, 1]);
     println!("This clone left the session. Your files are unchanged.");
     Ok(())
 }
@@ -964,38 +1320,6 @@ mod tests {
     const PY_SIG: &str = "a39c3147a989cde1428961d1caf57b6ceebf47073df8ff43c3bab8f7937110c536c15dbd11a89a44793867398a4e96b5df5b07a8735f6c26e40e92285db65407";
 
     #[test]
-    fn membership_is_signed_by_a_known_member() {
-        let a = SecretKey::from_bytes(&[2u8; 32]);
-        let b = SecretKey::from_bytes(&[3u8; 32]);
-        let s = signed_session(
-            &a,
-            &json!({"n": 1, "id": "x", "branch": "main", "budget": 6,
-            "members": {"sai": pub_hex(&a)}, "order": ["sai"]}),
-        );
-        assert!(session_ok(&s, &[pub_hex(&a)]));
-        assert!(!session_ok(&s, &[pub_hex(&b)]), "signed by a non-member");
-        let mut forged = s.clone();
-        forged["members"]["eve"] = json!(pub_hex(&b));
-        assert!(
-            !session_ok(&forged, &[pub_hex(&a)]),
-            "changed after signing"
-        );
-        // a member adds one more; the result is signed by that member
-        let mut m = s["members"].clone();
-        m["shrey"] = json!(pub_hex(&b));
-        let s2 = signed_session(
-            &a,
-            &json!({"n": 2, "id": "x", "branch": "main", "budget": 6,
-            "members": m, "order": ["sai", "shrey"], "by": "ignored", "sig": "ignored"}),
-        );
-        assert_eq!(s2["by"], json!(pub_hex(&a)));
-        assert!(session_ok(
-            &s2,
-            &members(&s).into_iter().map(|x| x.1).collect::<Vec<_>>()
-        ));
-    }
-
-    #[test]
     fn join_proof_and_code_match_python() {
         // values from CPython: H('join', 'k', 'pk') and the code formula
         assert_eq!(
@@ -1009,10 +1333,10 @@ mod tests {
 
     #[test]
     fn tickets_round_trip_and_read_python_ones() {
-        let t = encode_ticket("endpointabc", "k1", "id1");
+        let t = encode_ticket("endpointabc", "k1", "id1", Some(2));
         assert_eq!(
             decode_ticket(&t).unwrap(),
-            ("endpointabc".into(), "k1".into(), "id1".into())
+            ("endpointabc".into(), "k1".into(), "id1".into(), Some(2))
         );
         assert_eq!(decode_ticket(&format!("  {t}\n")).unwrap().1, "k1");
         assert!(decode_ticket("not a ticket").is_err());
@@ -1020,7 +1344,7 @@ mod tests {
         // made by Python: base64.urlsafe_b64encode(zlib.compress(json.dumps(t).encode(), 9))
         assert_eq!(
             decode_ticket(PY_TICKET).unwrap(),
-            ("endpointabc".into(), "k1".into(), "id1".into())
+            ("endpointabc".into(), "k1".into(), "id1".into(), None)
         );
     }
 

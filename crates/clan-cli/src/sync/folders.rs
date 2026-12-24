@@ -1,0 +1,838 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The folders a daemon keeps in sync: the main clone and its seats. Their
+//! open changes are rebased onto the committed log as it grows; a change
+//! that no longer fits is taken back (its edits stay in the folder), and a
+//! folder whose unsubmitted edits clash pauses until `clan sync resolve`.
+//! Unchanged from the v0.3 port, apart from the view, which is now the
+//! committed log.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::daemon::Daemon;
+use super::git::{tail, Git, Opt};
+use super::{err, fail, name_ok, secretish, sign, token_hex, wall, Change, Res, MAX_PATCH};
+
+pub struct Folder {
+    pub seat: String,
+    pub path: String,
+    pub git: Option<Git>,
+    /// Open changes, oldest first; each has `base` and `tree`.
+    pub pending: Vec<Change>,
+    /// Tree the folder was last brought to.
+    pub synced: Option<String>,
+    pub blocked: Option<Vec<String>>,
+    pub quiet: (Option<String>, f64),
+    pub stuck: bool,
+}
+
+impl Folder {
+    pub fn new(
+        seat: &str,
+        path: &str,
+        pending: Vec<Change>,
+        synced: Option<String>,
+        git: Option<Git>,
+    ) -> Folder {
+        Folder {
+            seat: seat.into(),
+            path: path.into(),
+            git,
+            pending,
+            synced,
+            blocked: None,
+            quiet: (None, 0.0),
+            stuck: false,
+        }
+    }
+
+    pub fn label(&self, cap: bool) -> String {
+        if !self.seat.is_empty() {
+            format!("seat {}", self.seat)
+        } else if cap {
+            "Your folder".into()
+        } else {
+            "your folder".into()
+        }
+    }
+}
+
+pub fn seat_path(
+    top: &str,
+    name: &str,
+    path: Option<&str>,
+    taken: &[(String, String)],
+) -> Res<String> {
+    if !name_ok(name) {
+        return fail("a seat name must be lower-case letters, digits and dashes");
+    }
+    if let Some((_, p)) = taken.iter().find(|(n, _)| n == name) {
+        return fail(format!("seat {name} already exists, at {p}"));
+    }
+    let raw = match path {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(format!("{top}.seats")).join(name),
+    };
+    let path = std::path::absolute(&raw).unwrap_or(raw);
+    let real = real(&path);
+    for (seat, fpath) in taken {
+        let fp = real_str(fpath);
+        if real == fp || real.starts_with(&fp) || fp.starts_with(&real) {
+            let label = if seat.is_empty() {
+                "your folder".to_string()
+            } else {
+                format!("seat {seat}")
+            };
+            return fail(format!(
+                "{} overlaps {label} ({fpath}); seats need folders of their own{}",
+                path.display(),
+                if seat.is_empty() {
+                    ", outside the main one"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    if path.exists()
+        && std::fs::read_dir(&path)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(true)
+    {
+        return fail(format!(
+            "{} already exists and is not empty",
+            path.display()
+        ));
+    }
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// Like Python's os.path.realpath: resolves what exists, keeps the rest.
+fn real(p: &Path) -> PathBuf {
+    if let Ok(r) = std::fs::canonicalize(p) {
+        return r;
+    }
+    match (p.parent(), p.file_name()) {
+        (Some(parent), Some(name)) if parent != p => real(parent).join(name),
+        _ => p.to_path_buf(),
+    }
+}
+
+pub fn real_str(p: &str) -> PathBuf {
+    real(Path::new(p))
+}
+
+pub fn say_line(msg: &str) {
+    println!("{} {msg}", chrono::Local::now().format("%H:%M:%S "));
+}
+
+pub fn first_line(s: &str, n: usize) -> String {
+    s.lines().next().unwrap_or("").chars().take(n).collect()
+}
+
+impl Daemon {
+    pub fn fgit(&mut self, seat: &str) -> Res<Git> {
+        let f = self
+            .folders
+            .get_mut(seat)
+            .ok_or_else(|| err(format!("no seat called {seat:?}")))?;
+        if f.git.is_none() {
+            if !Path::new(&f.path).is_dir() {
+                return fail(format!(
+                    "the folder of seat {} is gone ({}); run: clan sync seat remove {} --force",
+                    f.seat, f.path, f.seat
+                ));
+            }
+            f.git = Some(Git::new(
+                Path::new(&f.path),
+                &format!("seat-{}.index", f.seat),
+            )?);
+        }
+        Ok(f.git.clone().expect("set above"))
+    }
+
+    pub fn f(&mut self, seat: &str) -> &mut Folder {
+        self.folders.get_mut(seat).expect("a known folder")
+    }
+
+    pub fn main_tree(&self) -> Res<String> {
+        let m = self
+            .main
+            .clone()
+            .ok_or_else(|| err("main is not known yet"))?;
+        self.git.tree(&m)
+    }
+
+    // ---- the view: the committed log
+
+    /// (tree of the committed log, ids of changes in my log past the
+    /// committed prefix). A folder shows only committed entries; a change
+    /// of mine already in the log is not taken back on a clash.
+    pub fn view(&mut self) -> Res<(String, HashSet<String>)> {
+        let base = self.main_tree()?;
+        let k = self.core.commit;
+        let ahead = self
+            .core
+            .log
+            .iter()
+            .skip(k + 1)
+            .filter_map(|e| {
+                e.meta
+                    .get("c")
+                    .and_then(|c| c.get("cid"))
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+            .collect();
+        Ok((base, ahead))
+    }
+
+    // ---- my changes
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn make(
+        &self,
+        base: &str,
+        tree: &str,
+        msg: &str,
+        agent: &str,
+        cid: Option<&str>,
+        v: i64,
+        after: Option<String>,
+    ) -> Res<Change> {
+        use base64::Engine;
+        let patch = self.git.diff(base, tree)?;
+        if patch.len() > MAX_PATCH {
+            return fail("that change is too large (over 8 MB)");
+        }
+        let who: Vec<String> = ["name", "email"]
+            .iter()
+            .map(|k| {
+                let v = self.git.config(&format!("user.{k}"));
+                let v = if v.is_empty() { self.me.clone() } else { v };
+                v.replace(['<', '>', '\n'], "")
+            })
+            .collect();
+        let mut c = Change {
+            cid: cid
+                .map(String::from)
+                .unwrap_or_else(|| format!("{}:{}", self.me, token_hex(8))),
+            v,
+            author: self.me.clone(),
+            agent: agent.into(),
+            msg: msg.into(),
+            who,
+            patch: base64::engine::general_purpose::STANDARD.encode(super::zlib(&patch, 6)),
+            after,
+            time: wall() as i64,
+            sig: String::new(),
+            base: None,
+            tree: None,
+        };
+        c.sig = sign(&self.sk, &c.body());
+        c.base = Some(base.into());
+        c.tree = Some(tree.into());
+        Ok(c)
+    }
+
+    fn offer(&mut self, c: &Change) {
+        let now = self.now();
+        self.seen_at.insert(c.cid.clone(), now);
+        self.submitted.entry(c.cid.clone()).or_insert_with(wall);
+        self.send_change(c);
+    }
+
+    pub fn submit(
+        &mut self,
+        seat: &str,
+        msg: &str,
+        agent: &str,
+        force: bool,
+        task: Option<Value>,
+    ) -> Res<(String, Vec<String>)> {
+        let who = if seat.is_empty() { "you" } else { "this seat" };
+        let clash = |b: &[String]| {
+            err(format!(
+                "a teammate changed the same lines as {who} in: {}. Run: clan sync resolve",
+                b.join(", ")
+            ))
+        };
+        if let Some(b) = &self.folders[seat].blocked {
+            return Err(clash(b));
+        }
+        self.sync_folder(seat, &HashSet::new())?;
+        if let Some(b) = &self.folders[seat].blocked {
+            return Err(clash(b));
+        }
+        let fg = self.fgit(seat)?;
+        let (tree, _) = fg.snapshot()?;
+        let synced = self.folders[seat].synced.clone().unwrap_or_default();
+        let files = fg.files(&synced, &tree)?;
+        if files.is_empty() {
+            return fail("nothing to submit");
+        }
+        let risky: Vec<&String> = files.iter().filter(|x| secretish(x)).collect();
+        if !risky.is_empty() && !force {
+            let r: Vec<&str> = risky.iter().map(|x| x.as_str()).collect();
+            return fail(format!(
+                "these look like secrets: {}. Add them to .gitignore, or use --force",
+                r.join(", ")
+            ));
+        }
+        let agent = if agent.is_empty() { seat } else { agent };
+        let after = self.folders[seat].pending.last().map(|c| c.cid.clone());
+        let c = self.make(&synced, &tree, msg, agent, None, 1, after)?;
+        if let Some(mut t) = task {
+            t["agent"] = json!(agent);
+            self.tags.insert(c.cid.clone(), t);
+        }
+        let f = self.f(seat);
+        f.pending.push(c.clone());
+        f.synced = Some(tree);
+        self.save()?;
+        self.offer(&c);
+        let n = files.len();
+        self.say(format!(
+            "{} submitted {}: {msg} ({n} file{})",
+            if seat.is_empty() {
+                "you".to_string()
+            } else {
+                format!("seat {seat}")
+            },
+            c.cid,
+            if n > 1 { "s" } else { "" }
+        ));
+        Ok((c.cid, files))
+    }
+
+    /// Take back change i of a folder and all its later ones: they become
+    /// unsubmitted edits again. Nothing is lost.
+    pub fn drop_changes(&mut self, seat: &str, i: usize, why: &str) -> Res<()> {
+        let f = self.f(seat);
+        let gone: Vec<Change> = f.pending.split_off(i);
+        let synced = f.synced.clone().unwrap_or_default();
+        let last_tree = gone.last().and_then(|c| c.tree.clone()).unwrap_or_default();
+        let first_base = gone[0].base.clone().unwrap_or_default();
+        // what the folder was synced to, minus the changes taken back
+        let (back, bad) = self.git.merge(&last_tree, &synced, &first_base)?;
+        self.f(seat).synced = Some(if bad.is_empty() { back } else { first_base });
+        self.bury(gone.iter().map(|c| c.cid.clone()).collect());
+        let label = self.folders[seat].label(false);
+        for c in gone {
+            self.say(format!(
+                "TAKEN BACK {} \"{}\": {why}. The edits are still in {label}.",
+                c.cid, c.msg
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn bury(&mut self, cids: Vec<String>) {
+        let mut t = serde_json::Map::new();
+        for c in cids {
+            let s = sign(&self.sk, &[json!("tomb"), json!(c)]);
+            self.tombs.insert(c.clone(), s.clone());
+            t.insert(c, json!(s));
+        }
+        self.save_q();
+        self.cast(json!({"k": "TOMB", "tombs": t}));
+    }
+
+    /// Bring every folder's open changes and files up to the current view.
+    pub fn sync(&mut self, bump: &HashSet<String>) -> Res<()> {
+        let names: Vec<String> = self.folders.keys().cloned().collect();
+        for n in names {
+            if !self.folders.contains_key(&n) {
+                continue;
+            }
+            if self.folders[&n].stuck {
+                self.move_seat(&n); // until the hand-made commit there is undone
+                if self.folders[&n].stuck {
+                    continue;
+                }
+            }
+            if let Err(e) = self.sync_folder(&n, bump) {
+                if n.is_empty() {
+                    return Err(e);
+                }
+                let s = e.to_string();
+                self.once(
+                    format!("seat|{n}|{}", s.chars().take(80).collect::<String>()),
+                    format!("seat {n}: {s}"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Bring the open changes of one folder, and its files, up to the current view.
+    pub fn sync_folder(&mut self, seat: &str, bump: &HashSet<String>) -> Res<()> {
+        if self.folders[seat].synced.is_none() {
+            let t = self.main_tree()?;
+            self.f(seat).synced = Some(t);
+        }
+        let (view, acc) = self.view()?;
+        let (mut target, mut prev) = (view, None::<String>);
+        let landed = &self.landed;
+        let open: Vec<Change> = self.folders[seat]
+            .pending
+            .iter()
+            .filter(|c| !landed.contains_key(&c.cid))
+            .cloned()
+            .collect();
+        if open.len() != self.folders[seat].pending.len() {
+            self.f(seat).pending = open;
+            self.save()?;
+        }
+        let mut i = 0;
+        while i < self.folders[seat].pending.len() {
+            let c = self.folders[seat].pending[i].clone();
+            if acc.contains(&c.cid) {
+                prev = Some(c.cid.clone());
+                i += 1;
+                continue;
+            }
+            let (tree, bad) = self.git.merge(
+                c.base.as_deref().unwrap_or(""),
+                c.tree.as_deref().unwrap_or(""),
+                &target,
+            )?;
+            if !bad.is_empty() {
+                if !acc.is_empty() {
+                    return Ok(()); // only main may make me take work back; wait for it
+                }
+                self.drop_changes(
+                    seat,
+                    i,
+                    &format!("it clashes with a teammate's change in {}", bad.join(", ")),
+                )?;
+                break;
+            }
+            if tree == target {
+                // somebody else already made the same edit
+                self.say(format!(
+                    "{} \"{}\": a teammate already made the same edit",
+                    c.cid, c.msg
+                ));
+                self.f(seat)
+                    .pending
+                    .retain(|x| x.cid != c.cid || x.v != c.v);
+                self.bury(vec![c.cid.clone()]);
+                return self.sync_folder(seat, &HashSet::new());
+            }
+            if c.base.as_deref() != Some(target.as_str())
+                || c.after != prev
+                || bump.contains(&c.cid)
+            {
+                let n = self.make(
+                    &target,
+                    &tree,
+                    &c.msg,
+                    &c.agent,
+                    Some(&c.cid),
+                    c.v + 1,
+                    prev.clone(),
+                )?;
+                let same = n.patch == c.patch && c.after == prev && !bump.contains(&c.cid);
+                let new = if same {
+                    Change {
+                        base: Some(target.clone()),
+                        tree: Some(tree.clone()),
+                        ..c.clone()
+                    }
+                } else {
+                    n.clone()
+                };
+                self.f(seat).pending[i] = new;
+                self.save()?;
+                if !same {
+                    self.offer(&n);
+                }
+            }
+            target = tree;
+            prev = Some(c.cid.clone());
+            i += 1;
+        }
+        self.update_folder(seat, &target, false)?;
+        Ok(())
+    }
+
+    pub fn update_folder(&mut self, seat: &str, target: &str, markers: bool) -> Res<bool> {
+        if Some(target) == self.folders[seat].synced.as_deref() {
+            self.f(seat).blocked = None;
+            return Ok(true);
+        }
+        let fg = self.fgit(seat)?;
+        let (mine, idx) = fg.snapshot()?;
+        let synced = self.folders[seat].synced.clone().unwrap_or_default();
+        let (tree, bad) = self.git.merge(&synced, &mine, target)?;
+        if !bad.is_empty() && !markers {
+            if self.folders[seat].blocked.as_ref() != Some(&bad) {
+                let f = &self.folders[seat];
+                let msg = format!(
+                    "PAUSED{}: a teammate changed the same lines as the unsubmitted edits in {}.\n          The files are untouched. Run{}: clan sync resolve",
+                    if f.seat.is_empty() { String::new() } else { format!(" seat {}", f.seat) },
+                    bad.join(", "),
+                    if f.seat.is_empty() { String::new() } else { format!(" in {}", f.path) }
+                );
+                self.say(msg);
+            }
+            self.f(seat).blocked = Some(bad);
+            return Ok(false);
+        }
+        if tree != mine {
+            // refuses to touch a file that changed since the snapshot
+            if let Err(e) = fg.run_o(
+                &["read-tree", "-m", "-u", &mine, &tree],
+                &Opt {
+                    index: Some(&idx),
+                    ..Default::default()
+                },
+            ) {
+                let label = self.folders[seat].label(false);
+                self.once(
+                    format!("busy|{seat}|{target}"),
+                    format!("will retry updating {label}: {e}"),
+                );
+                return Ok(false);
+            }
+            let files = fg.files(&mine, &tree)?;
+            let label = self.folders[seat].label(false);
+            let shown: Vec<&str> = files.iter().take(6).map(String::as_str).collect();
+            self.say(format!(
+                "updated {label}: {}{}",
+                shown.join(", "),
+                if files.len() > 6 { " ..." } else { "" }
+            ));
+        }
+        let f = self.f(seat);
+        f.synced = Some(target.to_string());
+        f.blocked = None;
+        self.save()?;
+        Ok(true)
+    }
+
+    pub fn resolve(&mut self, seat: &str) -> Res<String> {
+        let Some(files) = self.folders[seat].blocked.clone() else {
+            return Ok("nothing to resolve".into());
+        };
+        let (view, acc) = self.view()?;
+        let mut want = view;
+        for c in self.folders[seat].pending.clone() {
+            if !acc.contains(&c.cid) {
+                let (t, bad) = self.git.merge(
+                    c.base.as_deref().unwrap_or(""),
+                    c.tree.as_deref().unwrap_or(""),
+                    &want,
+                )?;
+                want = t;
+                if !bad.is_empty() {
+                    return Ok(
+                        "waiting for the current changes to land; try again in a moment".into(),
+                    );
+                }
+            }
+        }
+        let base = self.folders[seat].synced.clone().unwrap_or_default();
+        let (mine, _) = self.fgit(seat)?.snapshot()?;
+        if !self.update_folder(seat, &want, true)? {
+            return Ok("your files changed while merging; run it again".into());
+        }
+        let clans: Vec<String> = files
+            .iter()
+            .filter(|x| x.ends_with(".clan"))
+            .cloned()
+            .collect();
+        let texts: Vec<String> = files
+            .iter()
+            .filter(|x| !x.ends_with(".clan"))
+            .cloned()
+            .collect();
+        let mut out = vec![];
+        if !texts.is_empty() {
+            out.push(format!(
+                "Conflict markers (<<<<<<<) are now in: {}. Edit them, then: clan sync submit -m \"...\"",
+                texts.join(", ")
+            ));
+        }
+        if !clans.is_empty() {
+            out.push(self.resolve_clans(seat, &clans, &base, &mine, &want));
+        }
+        Ok(out.join("\n"))
+    }
+
+    /// A .clan is a zip: no conflict markers. Merge it again with the team's
+    /// side as "ours", so what already landed (a teammate's claim, say) wins,
+    /// and the values of mine that clashed are recorded in its merge report.
+    /// Python clansync runs `clan merge3`; this calls the same code.
+    fn resolve_clans(
+        &mut self,
+        seat: &str,
+        paths: &[String],
+        base: &str,
+        mine: &str,
+        team: &str,
+    ) -> String {
+        let (mut done, mut failed) = (vec![], vec![]);
+        let fpath = PathBuf::from(&self.folders[seat].path);
+        for p in paths {
+            let blob = |tree: &str| -> Vec<u8> {
+                match self.git.exec(
+                    &["cat-file", "blob", &format!("{tree}:{p}")],
+                    &Opt {
+                        ok: &[0, 128],
+                        ..Default::default()
+                    },
+                ) {
+                    Ok((0, b)) => b,
+                    _ => vec![],
+                }
+            };
+            let r = (|| -> Res<()> {
+                let (b, t, m) = (blob(base), blob(team), blob(mine));
+                let base_f = if b.is_empty() {
+                    None
+                } else {
+                    Some(clan_sdk::ClanFile::from_bytes(b)?)
+                };
+                let team_f = clan_sdk::ClanFile::from_bytes(t)?;
+                let mine_f = clan_sdk::ClanFile::from_bytes(m)?;
+                let out = clan_sdk::merge3(base_f.as_ref(), &team_f, &mine_f)?;
+                std::fs::write(fpath.join(p), out.bytes)?;
+                Ok(())
+            })();
+            match r {
+                Ok(()) => done.push(p.clone()),
+                Err(e) => failed.push(format!("{p} ({})", tail(&e.to_string(), 200))),
+            }
+        }
+        let mut msg = vec![];
+        if !done.is_empty() {
+            msg.push(format!(
+                "{}: kept what your teammates already landed. Your values that clashed are kept in the file's merge report: clan read report {}\n          Settle each key with clan patch-data (re-set yours only if the teammate's should be replaced), then: clan sync submit -m \"...\"",
+                done.join(", "),
+                done[0]
+            ));
+        }
+        if !failed.is_empty() {
+            msg.push(format!(
+                "could not merge {}; each holds your version: check it before you submit",
+                failed.join(", ")
+            ));
+        }
+        msg.join("\n")
+    }
+
+    // ---- git in
+
+    /// A seat has a detached HEAD: move it to main, and its index with it, so
+    /// git status there looks like the main folder's.
+    pub fn move_seat(&mut self, seat: &str) {
+        let r = (|| -> Res<()> {
+            let fg = self.fgit(seat)?;
+            let main = self.main.clone().unwrap_or_default();
+            let head = fg.rev("HEAD").unwrap_or_default();
+            if head != main {
+                if self
+                    .git
+                    .run_ok(&["merge-base", "--is-ancestor", &head, &main], &[0, 1])?
+                    .0
+                    != 0
+                {
+                    if !self.folders[seat].stuck {
+                        let path = self.folders[seat].path.clone();
+                        self.say(format!(
+                            "PAUSED seat {seat}: a git commit was made there by hand. Undo it but keep the edits with:\n          git -C {path} reset --soft HEAD~1   then use: clan sync submit -m \"...\""
+                        ));
+                    }
+                    self.f(seat).stuck = true;
+                    return Ok(());
+                }
+                fg.run(&["update-ref", "--no-deref", "HEAD", &main, &head])?;
+                fg.run(&["read-tree", &main])?;
+            }
+            self.f(seat).stuck = false;
+            Ok(())
+        })();
+        if let Err(e) = r {
+            let s = e.to_string();
+            self.once(
+                format!("seat|{seat}|{}", s.chars().take(80).collect::<String>()),
+                format!("seat {seat}: {s}"),
+            );
+        }
+    }
+
+    pub fn check(&self, tree: &str) -> Res<Option<String>> {
+        let Some(cmd) = &self.a.check else {
+            return Ok(None);
+        };
+        let wt = self.h.path("check");
+        let idx = self.h.path("check.index");
+        std::fs::create_dir_all(&wt)?;
+        let wts = wt.to_string_lossy().to_string();
+        self.git.run_o(
+            &["read-tree", "--reset", "-u", tree],
+            &Opt {
+                index: Some(&idx),
+                env: &[("GIT_WORK_TREE", &wts)],
+                ..Default::default()
+            },
+        )?;
+        let mut c = if cfg!(windows) {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", cmd]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", cmd]);
+            c
+        };
+        let child = c
+            .current_dir(&wt)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        match rx.recv_timeout(Duration::from_secs(600)) {
+            Ok(Ok(o)) if o.status.success() => Ok(None),
+            Ok(Ok(o)) => {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                let t = tail(text.trim(), 500);
+                Ok(Some(if t.is_empty() {
+                    format!("exit code {}", o.status.code().unwrap_or(-1))
+                } else {
+                    t
+                }))
+            }
+            Ok(Err(e)) => Ok(Some(e.to_string())),
+            Err(_) => Ok(Some("the check took over 10 minutes".into())),
+        }
+    }
+
+    /// Accept what fits on main plus the draft; tell authors at once about
+    /// what does not.
+    pub fn auto(&mut self, seat: &str, now: f64, quiet_for: f64) -> Res<()> {
+        let (tree, _) = self.fgit(seat)?.snapshot()?;
+        let f = self.f(seat);
+        if Some(&tree) == f.synced.as_ref() {
+            f.quiet = (None, 0.0);
+        } else if f.quiet.0.as_ref() != Some(&tree) {
+            f.quiet = (Some(tree), now);
+        } else if now - f.quiet.1 >= quiet_for {
+            let synced = f.synced.clone().unwrap_or_default();
+            f.quiet = (None, 0.0);
+            let files = self.fgit(seat)?.files(&synced, &tree)?;
+            let shown: Vec<&str> = files.iter().take(4).map(String::as_str).collect();
+            let msg = format!(
+                "edit {}{}",
+                shown.join(", "),
+                if files.len() > 4 { " ..." } else { "" }
+            );
+            let agent = if seat.is_empty() { "auto" } else { seat };
+            self.submit(seat, &msg, agent, false, None)?;
+        }
+        Ok(())
+    }
+
+    /// One command from the CLI (submit, resolve, seat ...), run in the folder it names.
+    pub fn seat_add(&mut self, name: &str, path: Option<&str>) -> Res<String> {
+        let top = self.git.top.to_string_lossy().to_string();
+        let taken: Vec<(String, String)> = self
+            .folders
+            .values()
+            .map(|f| (f.seat.clone(), f.path.clone()))
+            .collect();
+        let path = seat_path(&top, name, path, &taken)?;
+        if let Some(parent) = Path::new(&path).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let main = self
+            .main
+            .clone()
+            .ok_or_else(|| err("main is not known yet"))?;
+        self.git
+            .run(&["worktree", "add", "-q", "--detach", &path, &main])?;
+        let t = self.git.tree(&main)?;
+        self.folders.insert(
+            name.to_string(),
+            Folder::new(name, &path, vec![], Some(t), None),
+        );
+        self.save()?;
+        self.say(format!("seat {name} added at {path}"));
+        self.sync_folder(name, &HashSet::new())?; // bring it up to the view, accepted changes included
+        Ok(format!("seat {name} is ready: {path}\nWork in that folder; clan sync submit there sends changes as {}/{name}.", self.me))
+    }
+
+    pub fn seat_remove(&mut self, name: &str, force: bool) -> Res<String> {
+        if name.is_empty() || !self.folders.contains_key(name) {
+            return fail(if name.is_empty() {
+                "the main folder is not a seat".to_string()
+            } else {
+                format!("no seat called {name:?}")
+            });
+        }
+        let mut why = vec![];
+        let n = self.folders[name].pending.len();
+        if n > 0 {
+            why.push(format!(
+                "{n} open change{} not landed yet",
+                if n > 1 { "s" } else { "" }
+            ));
+        }
+        if self.folders[name].blocked.is_some() {
+            why.push("it is paused on a conflict".to_string());
+        }
+        if Path::new(&self.folders[name].path).is_dir() {
+            if let Ok(g) = self.fgit(name) {
+                if let Ok((tree, _)) = g.snapshot() {
+                    if let Some(s) = self.folders[name].synced.clone() {
+                        if g.files(&s, &tree).map(|f| !f.is_empty()).unwrap_or(false) {
+                            why.push("it has unsubmitted edits".to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if !why.is_empty() && !force {
+            return fail(format!(
+                "seat {name}: {}. Wait for it to land, or use --force to throw that work away",
+                why.join("; ")
+            ));
+        }
+        let cids: Vec<String> = self.folders[name]
+            .pending
+            .iter()
+            .map(|c| c.cid.clone())
+            .collect();
+        if !cids.is_empty() {
+            self.bury(cids); // withdraw them; one already being landed may still land
+        }
+        let f = self.folders.shift_remove(name).expect("checked");
+        self.save()?;
+        let (code, _) = self
+            .git
+            .run_ok(&["worktree", "remove", "--force", &f.path], &[0, 1, 128])?;
+        if code != 0 {
+            self.git.run(&["worktree", "prune"])?;
+        }
+        let _ = std::fs::remove_file(self.h.path(&format!("seat-{name}.index")));
+        self.say(format!("seat {name} removed"));
+        Ok(format!("seat {name} removed ({})", f.path))
+    }
+}
