@@ -110,6 +110,21 @@ pub struct ViewState {
     pub source: Option<String>,
 }
 
+impl ViewState {
+    /// The `source` a view rendered from template `name` records (spec §23).
+    pub fn template_source(name: &str) -> String {
+        format!("template:{name}")
+    }
+
+    /// The template this view was rendered from, if any (`source:
+    /// template:<name>`). Such a view is live: the viewer fills its fields
+    /// and timeline from the current members, so a data change never makes
+    /// it stale.
+    pub fn template(&self) -> Option<&str> {
+        self.source.as_deref()?.strip_prefix("template:")
+    }
+}
+
 /// Fork block (spec §24.1).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForkInfo {

@@ -18,7 +18,7 @@
 //!   clan export-static <file.clan> [--output static.json]
 //!   clan agent-help
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clan_sdk::{
@@ -65,8 +65,11 @@ enum Commands {
         output: Option<PathBuf>,
         /// Agent-only file: skip the human view (spec §23). Any later hop can
         /// materialise it with `clan render`.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "template")]
         no_render: bool,
+        /// Start with a live template view (see `clan render --template`).
+        #[arg(long, value_name = "NAME")]
+        template: Option<String>,
         /// Seed `agent/output-schema.json` with this JSON Schema instead of the
         /// permissive `{type:object}` stub — gives the first agent real field
         /// guidance (F9).
@@ -182,9 +185,18 @@ enum Commands {
         lease: u64,
     },
     /// Materialise the human view from the structured members (spec §23).
+    /// With --template, writes a live template view once: re-running on an
+    /// up-to-date file changes nothing. A file already rendered from a
+    /// template is re-rendered from the same template.
     Render {
-        /// The .clan file to render in-place.
-        file: PathBuf,
+        /// The .clan files to render in place.
+        #[arg(required = true, num_args = 1..)]
+        files: Vec<PathBuf>,
+        /// Template to render: `task` is built in; a repository adds or
+        /// replaces templates with .clan/templates/<name>.html, looked up
+        /// from each file's folder up to the repository root.
+        #[arg(long, value_name = "NAME")]
+        template: Option<String>,
     },
     /// Validate a .clan file and print a report.
     Validate {
@@ -542,6 +554,7 @@ fn main() -> Result<()> {
             doc_type,
             output,
             no_render,
+            template,
             schema,
             requirements,
             positional_output,
@@ -562,6 +575,7 @@ fn main() -> Result<()> {
                 doc_type,
                 output,
                 no_render,
+                template,
                 schema,
                 requirements,
                 &hints,
@@ -616,7 +630,7 @@ fn main() -> Result<()> {
                 cmd_inbox(opts, wait, &hints)
             }
         }
-        Commands::Render { file } => cmd_render(file, &hints),
+        Commands::Render { files, template } => cmd_render(files, template, &hints),
         Commands::Validate { file, strict } => cmd_validate(file, strict, &hints),
         Commands::Read { section } => cmd_read(section),
         Commands::Info { file } => cmd_info(file),
@@ -814,7 +828,8 @@ fn file_state_hints(
             hints.push(format!(
                 "file is agent-only; `clan render {p}` materialises the human view when needed"
             ));
-        } else if view.present && view.stale {
+        } else if view.present && view.stale && view.template().is_none() {
+            // (A template view is filled live by the viewer: never stale.)
             // F2b: when we know which keys changed, suppress the hint if every
             // changed key has a {{key}} binding in the HTML view (it auto-renders).
             let suppress = if let Some(keys) = patch_keys {
@@ -898,10 +913,16 @@ fn cmd_create(
     doc_type: Option<String>,
     output: PathBuf,
     no_render: bool,
+    template: Option<String>,
     schema_path: Option<PathBuf>,
     requirements_path: Option<PathBuf>,
     hints: &Hints,
 ) -> Result<()> {
+    // Find the template before writing anything.
+    let template = template
+        .map(|name| clan_sdk::template::find(&name, &output))
+        .transpose()
+        .context("could not load the template")?;
     let schema = match schema_path {
         Some(p) => Some(
             std::fs::read_to_string(&p)
@@ -913,10 +934,18 @@ fn cmd_create(
         title: title.clone(),
         brief,
         document_type: doc_type,
-        no_render,
+        // A template view replaces the placeholder.
+        no_render: no_render || template.is_some(),
         schema,
     })
     .context("failed to create .clan file")?;
+    let bytes = match &template {
+        Some(t) => {
+            let clan = ClanFile::from_bytes(bytes.clone())?;
+            clan_sdk::template::apply_in_place(&clan, t)?.unwrap_or(bytes)
+        }
+        None => bytes,
+    };
 
     // Seed requirements.yaml if supplied (F8) — one extra generation.
     let bytes = if let Some(p) = requirements_path {
@@ -1302,16 +1331,90 @@ fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Res
     Ok(())
 }
 
-fn cmd_render(file: PathBuf, hints: &Hints) -> Result<()> {
-    let clan = open(&file)?;
-    let bytes = render(&clan).context("render failed")?;
-    std::fs::write(&file, &bytes)?;
-    eprintln!("materialised human view in {}", file.display());
-    hints.emit(&[format!(
-        "open in the viewer, or `clan read human {}` to print the HTML",
-        file.display()
-    )]);
+fn cmd_render(files: Vec<PathBuf>, template: Option<String>, hints: &Hints) -> Result<()> {
+    let mut failed = 0;
+    let mut written = None;
+    for file in &files {
+        match render_one(file, template.as_deref()) {
+            Ok(true) => written = Some(file.clone()),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("error: {}: {e:#}", file.display());
+                failed += 1;
+            }
+        }
+    }
+    if let Some(file) = written {
+        hints.emit(&[format!(
+            "open in the viewer, or `clan read human {}` to print the HTML",
+            file.display()
+        )]);
+    }
+    anyhow::ensure!(
+        failed == 0,
+        "{failed} of {} file(s) not rendered",
+        files.len()
+    );
     Ok(())
+}
+
+/// Render one file; true when it was rewritten.
+fn render_one(file: &Path, template: Option<&str>) -> Result<bool> {
+    let clan =
+        ClanFile::open(file).with_context(|| format!("could not open {}", file.display()))?;
+    // A file rendered from a template keeps its template unless told otherwise.
+    let name = template.map(str::to_string).or_else(|| {
+        clan.manifest()
+            .view
+            .as_ref()
+            .and_then(|v| v.template())
+            .map(str::to_string)
+    });
+    let Some(name) = name else {
+        let bytes = render(&clan).context("render failed")?;
+        write_atomic(file, &bytes)?;
+        eprintln!("materialised human view in {}", file.display());
+        return Ok(true);
+    };
+    let tpl = clan_sdk::template::find(&name, file)?;
+    match clan_sdk::template::apply(&clan, &tpl)? {
+        Some(bytes) => {
+            write_atomic(file, &bytes)?;
+            let from = tpl
+                .path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "built in".into());
+            eprintln!("rendered {} with template {name} ({from})", file.display());
+            Ok(true)
+        }
+        None => {
+            eprintln!("{} is up to date (template {name})", file.display());
+            Ok(false)
+        }
+    }
+}
+
+/// Replace `path` with `bytes` in one step (write a sibling, then rename), so
+/// a watcher or a sync tool never reads a half-written file.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = path
+        .file_name()
+        .with_context(|| format!("not a file path: {}", path.display()))?;
+    let tmp = path.with_file_name(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, bytes).with_context(|| format!("could not write {}", tmp.display()))?;
+    // Keep the mode of the file being replaced; a new file gets the default.
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::anyhow!("could not write {}: {e}", path.display())
+    })
 }
 
 fn cmd_validate(file: PathBuf, strict: bool, hints: &Hints) -> Result<()> {
@@ -1773,6 +1876,9 @@ clan fork ... --context-dir <dir>   => per-branch task: <agent>.md becomes that 
 clan create/pack --no-render  => agent-only file (no HTML at each hop)
 clan create --schema <file>   => seed a real output schema (field guidance for agents)
 clan render <file>            => materialise the human view on demand
+clan render --template task <files...>  => live view (fields + who-did-what timeline), written once;
+                                 re-running changes nothing. Templates: built in, or .clan/templates/<name>.html
+clan create --template task ...         => start a file with that view
 clan patch-requirements <file> <yaml>  => declare tool/capability needs (agent/requirements.yaml)
 
 # VERIFY

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<!-- CLAN template "task". Written into human/index.html once, by `clan render --template task`.
+     Never edited after that: the double-brace data fields are filled live by the viewer from
+     shared/data.yaml, and the timeline is drawn from the decision chain the viewer passes in
+     (window.__CLAN__ = {data, decisions}). The clan.title and clan.brief fields are filled once,
+     at render time. A repository can replace this file with .clan/templates/task.html. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{clan.title}}</title>
+<style>
+  :root { --bg:#0f1117; --card:#161a24; --line:#262b38; --text:#e6e8ef; --muted:#8b91a3;
+          --open:#8b91a3; --claimed:#60a5fa; --done:#34d399; --warn:#fbbf24; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f6f7f9; --card:#fff; --line:#e4e6eb; --text:#1b1e26; --muted:#6b7180; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 ui-sans-serif, system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 48px; }
+
+  header { display:flex; align-items:flex-start; gap:16px; }
+  h1 { margin:0; font-size:22px; font-weight:650; flex:1; }
+  h1 .id { color:var(--muted); font-weight:500; margin-right:6px; }
+  .status { padding:4px 12px; border-radius:999px; font-size:13px; font-weight:600; white-space:nowrap;
+            border:1px solid currentColor; color:var(--open); }
+  .status.claimed { color:var(--claimed); } .status.done { color:var(--done); }
+  .brief { color:var(--muted); margin:8px 0 24px; }
+
+  .facts { display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:1px;
+           background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .fact { background:var(--card); padding:12px 14px; }
+  .fact b { display:block; font-size:12px; font-weight:500; color:var(--muted); margin-bottom:2px; }
+  code { font:13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  .summary { display:flex; flex-wrap:wrap; gap:8px 20px; margin:20px 0 8px; color:var(--muted); font-size:14px; }
+  .summary strong { color:var(--text); font-weight:600; }
+  .who { display:inline-flex; align-items:center; gap:6px; font-weight:600; }
+  .who i { width:9px; height:9px; border-radius:50%; display:inline-block; }
+  .model { color:var(--muted); font-size:12px; font-weight:400; margin-left:4px; }
+
+  h2 { font-size:13px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; margin:28px 0 12px; }
+  ol { list-style:none; margin:0; padding:0; }
+  li { display:grid; grid-template-columns: 74px 18px 1fr; gap:0 10px; }
+  .time { color:var(--muted); font:13px ui-monospace, monospace; padding-top:2px; text-align:right; }
+  .rail { position:relative; }
+  .rail::before { content:""; position:absolute; left:8px; top:0; bottom:0; width:2px; background:var(--line); }
+  li:last-child .rail::before { bottom:auto; height:10px; }
+  .dot { position:absolute; left:3px; top:6px; width:12px; height:12px; border-radius:50%; background:var(--open);
+         box-shadow:0 0 0 3px var(--bg); }
+  .dot.claimed { background:var(--claimed); } .dot.done { background:var(--done); } .dot.warn { background:var(--warn); }
+  .event { padding-bottom:18px; }
+  .note { color:var(--muted); font-size:14px; margin-top:2px; overflow-wrap:anywhere; }
+  .msg { margin-top:6px; padding:8px 10px; border-left:3px solid var(--warn); background:var(--card); border-radius:0 6px 6px 0; font-size:14px; }
+  details summary { cursor:pointer; color:var(--muted); font-size:13px; }
+  .empty { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><span class="id">{{task}}</span><span id="title">{{clan.title}}</span></h1>
+    <span class="status" id="status">{{status}}</span>
+  </header>
+  <p class="brief">{{clan.brief}}</p>
+
+  <div class="facts">
+    <div class="fact"><b>Owner</b><span id="owner">{{owner}}</span></div>
+    <div class="fact"><b>Files</b><code>{{files}}</code></div>
+    <div class="fact"><b>Functions</b><code>{{symbols}}</code></div>
+    <div class="fact"><b>Waits for</b><span id="needs">{{needs}}</span></div>
+  </div>
+
+  <div class="summary" id="summary"></div>
+
+  <h2>What happened</h2>
+  <ol id="timeline"><li class="empty">Open this file in the CLAN viewer to see who did what.</li></ol>
+</main>
+
+<script>
+(function () {
+  var C = window.__CLAN__ || {}, data = C.data || {}, task = String(data.task || '');
+  var log = (C.decisions || []).slice().sort(function (a, b) { return a.timestamp < b.timestamp ? -1 : 1; });
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { var e = document.createElement('span'); e.textContent = s; return e.innerHTML; };
+
+  // Status badge and plain words for "none".
+  var st = String(data.status || $('status').textContent).trim();
+  $('status').className = 'status ' + st;
+  $('status').textContent = { open: 'Open', claimed: 'In progress', done: 'Done' }[st] || st;
+  if ($('owner').textContent.trim() === 'none') $('owner').textContent = 'nobody yet';
+  if ($('needs').textContent.trim() === 'none') $('needs').textContent = 'nothing';
+
+  // One colour per person. Clan agents are clan-<person> (lead) and clan-<person>-<letter> (workers);
+  // the person acting directly is plain <person>. Older ids (claude-shrey, shrey-a) map to the same person.
+  var palette = ['#a78bfa', '#f472b6', '#38bdf8', '#fb923c', '#4ade80', '#facc15'], people = {};
+  function person(agent) { return agent.replace(/^(clan|claude)-/, '').replace(/-[a-z0-9]$/, ''); }
+  function colour(agent) { var p = person(agent); if (!(p in people)) people[p] = palette[Object.keys(people).length % palette.length]; return people[p]; }
+  function who(agent) { return '<span class="who"><i style="background:' + colour(agent) + '"></i>' + esc(agent) + '</span>'; }
+  function name(agent, model) { return '<span class="who" style="color:' + colour(agent) + '">' + esc(agent) + '</span>' +
+                                       (model ? '<span class="model">' + esc(model) + '</span>' : ''); }
+
+  function kind(action) {
+    if (/\bdone\b/i.test(action)) return 'done';
+    if (/^(claimed|took over)\b/i.test(action)) return 'claimed';
+    if (/releas|took over|flag|race|reopen/i.test(action)) return 'warn';
+    return '';
+  }
+  function clock(ts) { var d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }); }
+  function span(ms) { var s = Math.round(ms / 1000), m = Math.round(s / 60);
+    return s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+
+  if (!log.length) return;
+  var rows = log.map(function (d) {
+    var action = String(d.action || '').replace(new RegExp('\\s*\\b' + task + '\\b\\s*'), ' ').trim();
+    action = action.charAt(0).toUpperCase() + action.slice(1);
+    var note = String(d.rationale || '').trim(), html = '';
+    if (note.length > 180) html = '<details><summary>' + esc(note.slice(0, 140)) + '… more</summary><div class="note">' + esc(note) + '</div></details>';
+    else if (note) html = '<div class="note">' + esc(note) + '</div>';
+    (d.fields_changed || []).forEach(function (f) {            // a message sent with this step
+      if (/^msg_/.test(f) && data[f]) {
+        var m = String(data[f]).match(/^\S+\s+to:(\S+)\s*\|\s*([\s\S]*)$/);
+        html += '<div class="msg">' + (m ? '<b>To ' + esc(m[1]) + ':</b> ' + esc(m[2]) : esc(String(data[f]))) + '</div>';
+      }
+    });
+    return '<li><span class="time">' + clock(d.timestamp) + '</span><span class="rail"><span class="dot ' + kind(action) +
+      '"></span></span><div class="event">' + name(String(d.agent || '?'), d.model) + ' &nbsp;' + esc(action) + html + '</div></li>';
+  });
+  $('timeline').innerHTML = rows.join('');
+
+  // Summary: who took part, how long it waited, how long the work took.
+  var t = function (d) { return new Date(d.timestamp).getTime(); }, bits = [];
+  var created = log[0], owner = data.owner, claim, done;
+  var claimed = function (d) { return /^(claimed|took over)\b/i.test(d.action); };
+  log.forEach(function (d) { if (claimed(d) && d.agent === owner) { claim = d; done = null; }
+                             if (/\bdone\b/i.test(d.action) && claim && !done) done = d; });
+  var firstClaim = log.filter(claimed)[0];
+  if (firstClaim) bits.push('Waited <strong>' + span(t(firstClaim) - t(created)) + '</strong> for someone to pick it up');
+  if (claim && done) bits.push('Work took <strong>' + span(t(done) - t(claim)) + '</strong>');
+  var agents = []; log.forEach(function (d) { if (agents.indexOf(d.agent) < 0) agents.push(d.agent); });
+  bits.push(agents.length + ' clan agents: ' + agents.map(who).join(' '));
+  $('summary').innerHTML = bits.map(function (b) { return '<span>' + b + '</span>'; }).join('');
+})();
+</script>
+</body>
+</html>

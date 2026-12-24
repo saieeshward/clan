@@ -477,9 +477,10 @@ pub fn merge(branches: &[ClanFile], opts: MergeOptions) -> Result<MergeOutcome> 
             .collect(),
         merge: true,
     });
-    // The carried-over view (if any) predates the fold.
+    // The carried-over view (if any) predates the fold, unless it is a
+    // template view, which reads the data live.
     if let Some(view) = &mut manifest.view {
-        if view.present {
+        if view.present && view.template().is_none() {
             view.stale = true;
         }
     }

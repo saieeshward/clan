@@ -1129,7 +1129,8 @@ view:
   renderable: true      # a view CAN be produced from current structured members
   stale: false          # present but produced from an older data.yaml generation
   source: agent         # how it was produced: "render" (default theme, safe to
-                        # re-run) or "agent" (hand-authored, NOT safe to clobber)
+                        # re-run), "agent" (hand-authored, NOT safe to clobber)
+                        # or "template:<name>" (a live template view, below)
 ```
 
 Rules:
@@ -1145,6 +1146,25 @@ Rules:
 - `clan render <file>` — materialise `human/` from structured members (default deterministic theme renderer; an agent may instead produce a richer view via `pack-html`); sets `present: true, stale: false`. Scalar fields are emitted as `{{key}}` bindings so the viewer resolves live data.
 
 Render-per-hop workflows are unchanged: omit `--no-render` and behaviour is identical to v1.0.
+
+### Templates: live views written once
+
+A **template** is a whole HTML page that becomes `human/index.html` once and is never edited after that. It is filled at two times:
+
+- **Render time, once:** `{{clan.title}}` (the manifest `title`, without a leading task id: `T20 format_vars` gives `format_vars` when `shared/data.yaml` has `task: T20`) and `{{clan.brief}}` (the first paragraph under `# Task` in `agent/context.md`). Values are HTML-escaped.
+- **View time, every time it is shown:** every other `{{key}}` is a binding the viewer fills from `shared/data.yaml`, and the viewer injects `window.__CLAN__ = {data, decisions}` ahead of the page's own scripts: `data` is `shared/data.yaml` and `decisions` the entries of `agent/decision-chain.yaml` (newest first, as stored). The page's script draws from these, e.g. a timeline of who did what.
+
+So the view always shows the file's current state and full history, and no step after the first rewrites it. A template view is never `stale`: data-changing operations leave the flag alone. A viewer MUST NOT write a rendered copy of a template view back into the file.
+
+```
+clan render --template <name> FILE...    # write the view into each file
+clan render FILE...                      # a template view keeps its template
+clan create --template <name> ...        # start a file with it
+```
+
+- `render --template` sets `view.source: template:<name>`, `present: true`, writes `human/index.html` and a plain-text `human/index.txt` (title, brief, and where the live part is), and records no decision, like `clan render`. It is **idempotent**: when the file already holds exactly that view, the file is not written at all, so re-running over a tree of files changes no bytes (no churn for version control, nothing for `merge3` to merge). It writes a new generation (new `id`, lineage) only when the view changes: a new template, or a changed title or brief.
+- **Lookup:** `.clan/templates/<name>.html` in the file's folder or any parent up to the repository root (the folder holding `.git`), nearest first; else the built-in template of that name. A repository adds kinds, or replaces a built-in one, with a file there. Names are letters, digits, `-` and `_`.
+- **Built-in templates:** `task`, a task file's view (Section 24.6): status, owner, files, functions, what it waits for, how long it waited and how long the work took, which clan agents took part (one colour per person), and every step with its agent, `model` and rationale, and any message sent with it.
 
 ---
 

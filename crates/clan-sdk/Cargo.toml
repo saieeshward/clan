@@ -21,3 +21,6 @@ zip.workspace = true
 jsonschema.workspace = true
 thiserror.workspace = true
 lol_html.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

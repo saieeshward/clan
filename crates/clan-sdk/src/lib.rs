@@ -25,6 +25,7 @@ pub mod merge3;
 pub mod pack;
 pub mod patch;
 pub mod render;
+pub mod template;
 pub mod toon;
 pub mod validate;
 

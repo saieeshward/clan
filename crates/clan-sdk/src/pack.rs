@@ -343,7 +343,8 @@ pub fn pack(
         }
         _ => {
             if let Some(view) = &mut new_manifest.view {
-                if view.present {
+                // A template view reads the data live: never stale.
+                if view.present && view.template().is_none() {
                     view.stale = true;
                 }
             }

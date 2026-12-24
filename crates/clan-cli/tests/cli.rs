@@ -2428,3 +2428,165 @@ fn model_is_recorded_from_flag_or_env_and_omitted_otherwise() {
     let out = clan(&["validate", packed.to_str().unwrap(), "--strict"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
 }
+
+// --- templates (spec §23) ---
+
+fn mtime(p: &Path) -> std::time::SystemTime {
+    std::fs::metadata(p).unwrap().modified().unwrap()
+}
+
+fn task(dir: &Path, id: &str, title: &str) -> PathBuf {
+    let path = dir.join(format!("{id}.clan"));
+    let out = clan(&[
+        "create",
+        "--title",
+        &format!("{id} {title}"),
+        "--brief",
+        &format!("Build {title}."),
+        "--no-render",
+        "--output",
+        path.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = clan(&[
+        "patch-data",
+        path.to_str().unwrap(),
+        "--set",
+        &format!("task={id}"),
+        "--set",
+        "status=open",
+        "--set",
+        "owner=none",
+        "--agent",
+        "clan-shrey",
+        "--action",
+        &format!("created {id}"),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    path
+}
+
+#[test]
+fn render_template_writes_once_for_many_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    std::fs::create_dir(repo.join(".git")).unwrap();
+    let tasks = repo.join("tasks");
+    std::fs::create_dir(&tasks).unwrap();
+    let a = task(&tasks, "T01", "Tokenizer");
+    let b = task(&tasks, "T02", "Parser");
+    let (fa, fb) = (a.to_str().unwrap(), b.to_str().unwrap());
+
+    let out = clan(&["render", "--template", "task", fa, fb]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let html = stdout(&clan(&["read", "human", fa]));
+    assert!(
+        html.contains(r#"<span id="title">Tokenizer</span>"#),
+        "{html}"
+    );
+    assert!(html.contains("<p class=\"brief\">Build Tokenizer.</p>"));
+    assert!(
+        html.contains("{{owner}}"),
+        "live bindings stay for the viewer"
+    );
+    assert!(stdout(&clan(&["read", "human", fb])).contains("Parser"));
+
+    // Re-running changes no bytes (not even the mtime: nothing is written).
+    let (bytes, when) = (std::fs::read(&a).unwrap(), mtime(&a));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let out = clan(&["render", "--template", "task", fa, fb]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("up to date"), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&a).unwrap(), bytes);
+    assert_eq!(mtime(&a), when);
+
+    // A data change keeps it up to date: the viewer fills it live, and a
+    // plain `clan render` keeps the template instead of the default theme.
+    let out = clan(&[
+        "patch-data",
+        fa,
+        "--set",
+        "status=claimed",
+        "--set",
+        "owner=clan-sai-a",
+        "--agent",
+        "clan-sai-a",
+        "--action",
+        "claimed T01",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("stale"), "{}", stderr(&out));
+    let bytes = std::fs::read(&a).unwrap();
+    let out = clan(&["render", fa]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&a).unwrap(), bytes);
+
+    // A repository template replaces the built-in one; the file re-renders.
+    std::fs::create_dir_all(repo.join(".clan/templates")).unwrap();
+    std::fs::write(
+        repo.join(".clan/templates/task.html"),
+        "<!DOCTYPE html><html><body><h1>{{clan.title}}</h1><p>{{status}}</p></body></html>",
+    )
+    .unwrap();
+    let out = clan(&["render", fa]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(".clan/templates/task.html"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        stdout(&clan(&["read", "human", fa])),
+        "<!DOCTYPE html><html><body><h1>Tokenizer</h1><p>{{status}}</p></body></html>"
+    );
+
+    // An unknown template fails for that file only, naming the known ones.
+    let out = clan(&["render", "--template", "nope", fb]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("known: task"), "{}", stderr(&out));
+}
+
+#[test]
+fn create_with_template_starts_with_the_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("T05.clan");
+    let p = path.to_str().unwrap();
+    let out = clan(&[
+        "create",
+        "--title",
+        "T05 Eval",
+        "--brief",
+        "Evaluate the tree.",
+        "--template",
+        "task",
+        "--output",
+        p,
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let html = stdout(&clan(&["read", "human", p]));
+    assert!(
+        html.contains("<title>T05 Eval</title>"),
+        "no task key yet: whole title"
+    );
+    assert!(html.contains("Evaluate the tree."));
+    assert!(stdout(&clan(&["info", p])).contains("T05 Eval"));
+    let out = clan(&["validate", p]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    // The view is not the placeholder and is current.
+    let out = clan(&["render", "--template", "task", p]);
+    assert!(stderr(&out).contains("up to date"), "{}", stderr(&out));
+
+    let out = clan(&[
+        "create",
+        "--title",
+        "x",
+        "--brief",
+        "b",
+        "--template",
+        "task",
+        "--no-render",
+        "--output",
+        dir.path().join("x.clan").to_str().unwrap(),
+    ]);
+    assert!(!out.status.success(), "--template and --no-render conflict");
+}
