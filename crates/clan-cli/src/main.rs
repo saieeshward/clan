@@ -2,21 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `clan` — command-line tool for CLAN files.
+//! `clan` — task files and live repo sync for AI agents and people.
 //!
-//! Usage:
-//!   clan create --title "My Doc" --brief "…" [--type invoice] --output <output.clan>
-//!   clan validate <file.clan>
-//!   clan read agent <file.clan>
-//!   clan read human <file.clan>
-//!   clan read data <file.clan>
-//!   clan info <file.clan>
-//!   clan edit <file.clan>
-//!   clan patch-html --output <next.clan> <parent.clan> <patch.html>
-//!   clan pack --output <next.clan> [--delta "…"] <parent.clan> <output.json>
-//!   clan pack-html --output <next.clan> [--assets <dir>] [--delta "…"] <parent.clan> <output.html>
-//!   clan export-static <file.clan> [--output static.json]
-//!   clan agent-help
+//! `clan` with no arguments says where you stand and what to run next;
+//! `clan help <topic>` teaches one subject (see `guide.rs`). The work loop
+//! (`clan next`, `clan task ...`, `clan msg`) is in `work.rs`, live repo sync
+//! (`clan sync ...`) in `sync/`, and the .clan file commands below.
 
 use std::path::{Path, PathBuf};
 
@@ -29,26 +20,84 @@ use clan_sdk::{
 };
 use clap::{Parser, Subcommand};
 
+mod guide;
 #[cfg(feature = "sync")]
 mod sync;
+mod work;
 
 #[derive(Parser)]
 #[command(
     name = "clan",
-    about = "CLAN — Context and Live Agent Notation. Read, write, validate, and pipeline .clan files.",
+    about = "CLAN: task files and live repo sync for AI agents and people.",
+    long_about = "CLAN: task files and live repo sync for AI agents and people.\n\n\
+        Run `clan` with no arguments: it says where you stand and the one command \
+        to run next. `clan help <topic>` teaches one subject in under 200 words: \
+        start, loop, task, sync, files, parallel, view, human, rules.",
     version = env!("CARGO_PKG_VERSION"),
+    after_help = "Start here: clan (no arguments), then clan help <topic>.",
 )]
 struct Cli {
-    /// Suppress `next:` teaching hints (spec §27). CLAN_NO_HINTS=1 does the same.
+    /// Suppress `next:` hints (spec §27); CLAN_NO_HINTS=1 does the same.
     #[arg(long, global = true)]
     quiet: bool,
 
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
+    /// The one thing to do now. Exit 1: nothing; wait for news.
+    ///
+    /// Reads this folder's state (session, agent id, tasks, unread messages)
+    /// and prints one `next:` line. Exit 0 when there is a step to take, 1
+    /// when there is nothing to do but wait (`clan inbox <you> --wait`).
+    Next {
+        #[command(flatten)]
+        who: work::Who,
+    },
+    /// The work loop: new, list, show, claim, beat, done, release, takeover.
+    ///
+    /// One command per step. In a clan sync session the clan log decides who
+    /// holds a task, the task file mirrors it, and each step is submitted and
+    /// waited for: the answer ends with "landed" or "NOT landed". Outside a
+    /// session only the file is written.
+    ///
+    /// Exit: 0 yes/done, 1 no (take another), 2 usage or setup (the message
+    /// ends with try:), 3 unknown (repeat the same command).
+    Task {
+        #[command(subcommand)]
+        cmd: work::TaskCmd,
+    },
+    /// Message an agent, several (a,b) or all, on a task or in your plan file.
+    ///
+    /// Writes a key msg_<you>_<NNN> = "<HH:MM>Z to:<who> | <text>" in the
+    /// task's file (--task), or in plan/agents/<you>.clan, and submits it in
+    /// a session. The recipients see it in `clan next` and `clan inbox`.
+    Msg {
+        /// Agent id, several comma-separated, or `all`.
+        to: String,
+        /// The message (one line).
+        text: String,
+        /// The task it is about.
+        #[arg(long)]
+        task: Option<String>,
+        /// Write it but don't submit it.
+        #[arg(long)]
+        no_submit: bool,
+        #[command(flatten)]
+        who: work::Who,
+    },
+    /// Live repo sync for several people and their agents (protocol v0.5).
+    ///
+    /// Every clone runs `clan sync run`; submits from every person and agent
+    /// become one linear history on origin in about a second. Python
+    /// clansync (protocol v0.3) is not compatible. See docs/clan-sync.md.
+    #[cfg(feature = "sync")]
+    Sync {
+        #[command(subcommand)]
+        cmd: sync::SyncCmd,
+    },
     /// Create a new .clan file from a title and brief.
     Create {
         /// Document title.
@@ -82,8 +131,10 @@ enum Commands {
         #[arg(value_name = "OUTPUT", conflicts_with = "output", hide = true)]
         positional_output: Option<PathBuf>,
     },
-    /// Fork a file into one branch per agent for parallel work (spec §24.1).
-    /// Each agent writes only inside its own `agents/<id>/` namespace.
+    /// Fork a file into one branch per agent, for parallel work.
+    ///
+    /// Spec §24.1: each agent writes only inside its own `agents/<id>/`
+    /// namespace; `clan merge` joins the branches.
     Fork {
         /// Parent .clan file.
         parent: PathBuf,
@@ -99,8 +150,10 @@ enum Commands {
         #[arg(long, value_name = "DIR")]
         context_dir: Option<PathBuf>,
     },
-    /// Join fork branches into one merged file (spec §24.3): a deterministic
-    /// per-key fold — conflicts land in merge-report.yaml, not failures.
+    /// Join fork branches into one file, deterministically.
+    ///
+    /// Spec §24.3: a per-key fold; conflicts land in merge-report.yaml, not
+    /// failures (`clan read report`).
     Merge {
         /// Branch .clan files (2 or more), folded in argument order.
         #[arg(required = true, num_args = 2..)]
@@ -119,10 +172,11 @@ enum Commands {
         #[arg(long)]
         delta: Option<String>,
     },
-    /// Three-way merge two concurrent edits of one file (spec §24.5). Every
-    /// member merges key by key; decision logs are unioned; a value both sides
-    /// changed keeps OURS and is recorded in merge-report.yaml. Usable as a git
-    /// merge driver: see `clan git-setup`.
+    /// Three-way merge two concurrent edits of one file (a git merge driver).
+    ///
+    /// Spec §24.5: every member merges key by key; decision logs are unioned;
+    /// a value both sides changed keeps OURS and is recorded in
+    /// merge-report.yaml. `clan git-setup` makes git use it.
     Merge3 {
         /// The common ancestor. An empty file means both sides created it.
         base: PathBuf,
@@ -138,17 +192,20 @@ enum Commands {
         #[arg(long)]
         fail_on_conflict: bool,
     },
-    /// Make git merge .clan files with `clan merge3` in this repository: adds
-    /// `*.clan merge=clan` to .gitattributes and the driver to .git/config.
+    /// Make git merge .clan files with clan merge3 in this repo.
+    ///
+    /// Adds `*.clan merge=clan` to .gitattributes and the driver to
+    /// .git/config. Run it once per clone.
     GitSetup,
-    /// Show what is new for one agent across a tree of .clan files (spec
-    /// §24.6): tasks ready to claim, tasks others finished, a claim it lost,
-    /// stale claims (unchanged here for longer than their lease) to take
-    /// over or to keep alive,
-    /// `msg_*` keys addressed `to:<agent>` or `to:all` by someone else, and
-    /// decisions others recorded in threads the agent owns or has a branch
-    /// in. What is shown is recorded as seen, outside the repository. When
-    /// idle, keep `clan inbox <agent> --wait` running to be woken by news.
+    /// What is new for an agent: ready tasks, messages, lost or stale claims.
+    ///
+    /// Spec §24.6: tasks ready to claim, tasks others finished, a claim it
+    /// lost, stale claims (unchanged here for longer than their lease) to
+    /// take over or to keep alive, `msg_*` keys addressed `to:<agent>` or
+    /// `to:all` by someone else, and decisions others recorded in threads the
+    /// agent owns or has a branch in. What is shown is recorded as seen,
+    /// outside the repository. When idle, keep `clan inbox <agent> --wait`
+    /// running in the background to be woken by news.
     Inbox {
         /// Your agent id.
         agent: String,
@@ -184,10 +241,11 @@ enum Commands {
         #[arg(long, value_name = "SECS", default_value_t = 600)]
         lease: u64,
     },
-    /// Materialise the human view from the structured members (spec §23).
-    /// With --template, writes a live template view once: re-running on an
-    /// up-to-date file changes nothing. A file already rendered from a
-    /// template is re-rendered from the same template.
+    /// Write the human view of files (--template task: a live task page).
+    ///
+    /// Spec §23. With --template, writes a live template view once:
+    /// re-running on an up-to-date file changes nothing. A file already
+    /// rendered from a template is re-rendered from the same template.
     Render {
         /// The .clan files to render in place.
         #[arg(required = true, num_args = 1..)]
@@ -198,12 +256,13 @@ enum Commands {
         #[arg(long, value_name = "NAME")]
         template: Option<String>,
     },
-    /// One page over every task file under DIR: status, owner, who built and
-    /// finished each task, wait and work times, what each person's clan
-    /// agents did, and what needs a look (released, taken over, flagged,
-    /// quiet). A snapshot, deterministic from the files: re-run to refresh.
-    /// It changes whenever a task does, so keep it out of version control:
-    /// the default output is inside .git/.
+    /// One page over every task file, for people (a snapshot).
+    ///
+    /// Status, owner, who built and finished each task, wait and work times,
+    /// what each person's clan agents did, and what needs a look (released,
+    /// taken over, flagged, quiet). Deterministic from the files: re-run to
+    /// refresh. It changes whenever a task does, so keep it out of version
+    /// control: the default output is inside .git/.
     Board {
         /// Folder of task files, scanned recursively.
         #[arg(default_value = ".")]
@@ -233,9 +292,9 @@ enum Commands {
         #[command(subcommand)]
         section: ReadSection,
     },
-    /// Show manifest metadata.
+    /// Show manifest metadata: title, id, lineage.
     Info { file: PathBuf },
-    /// Pack a new .clan from a parent file and agent JSON output.
+    /// Pack a new .clan from a parent file and an agent's JSON output.
     Pack {
         /// Parent .clan file.
         parent: PathBuf,
@@ -255,13 +314,16 @@ enum Commands {
         #[arg(long, env = "CLAN_MODEL", value_name = "NAME")]
         model: Option<String>,
     },
-    /// Interactively edit a .clan file's data and UI in your default $EDITOR.
+    /// Edit a .clan file's data and view in $EDITOR (for people).
     Edit {
         /// The .clan file to edit in-place.
         file: PathBuf,
     },
-    /// Apply an HTML patch in-place without creating intermediate files.
-    /// The patch file should contain YAML frontmatter with `mode: patch-html`.
+    /// Patch one element of the human view in place.
+    ///
+    /// The fragment lands in the element matched by --selector (or at the end
+    /// of <body>); YAML frontmatter with `mode: patch-html` may carry the
+    /// selector, action and decision instead of flags.
     PatchHtml {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -301,7 +363,10 @@ enum Commands {
         #[arg(long = "patch-action")]
         patch_action: Option<String>,
     },
-    /// Surgically patch `shared/data.yaml` inside a .clan file using JSON Merge Patch (RFC 7396).
+    /// Set data keys in place: a JSON merge patch, attributed.
+    ///
+    /// Patches `shared/data.yaml` with RFC 7396: keys you omit are kept;
+    /// arrays are replaced unless --append. Needs --agent and --action.
     PatchData {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -343,14 +408,14 @@ enum Commands {
         #[arg(long = "no-decision")]
         no_decision: bool,
     },
-    /// Surgically patch `agent/output-schema.json` inside a .clan file.
+    /// Replace the output schema (agent/output-schema.json) in place.
     PatchSchema {
         /// The .clan file to edit in-place.
         file: PathBuf,
         /// JSON Schema file (or `-` for stdin).
         schema_file: String,
     },
-    /// Append a new decision entry to `shared/decision-chain.yaml` inside a .clan file.
+    /// Record a decision in place: who did what, and why.
     PatchDecision {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -371,7 +436,7 @@ enum Commands {
         #[arg(long)]
         pinned: bool,
     },
-    /// Surgically patch `agent/state.yaml` inside a .clan file using JSON Merge Patch (RFC 7396).
+    /// Patch the private agent state (agent/state.yaml) in place.
     PatchState {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -382,7 +447,7 @@ enum Commands {
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
     },
-    /// Overwrite or append to `agent/context.md` inside a .clan file.
+    /// Overwrite or append to the agent context (agent/context.md).
     PatchContext {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -392,7 +457,7 @@ enum Commands {
         #[arg(long)]
         append: bool,
     },
-    /// Inject or replace an asset (e.g. image) in `human/assets/` inside a .clan file.
+    /// Add or replace an asset (an image, say) of the human view.
     PatchAsset {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -420,9 +485,10 @@ enum Commands {
         #[arg(long = "no-decision")]
         no_decision: bool,
     },
-    /// Write or replace `agent/requirements.yaml` — declared tool/capability
-    /// needs (spec §22 layer 5). Surfaced in agent context and warned (not
-    /// failed) on by receiving orchestrators.
+    /// Declare the tools or capabilities a file needs.
+    ///
+    /// Writes agent/requirements.yaml (spec §22 layer 5): surfaced in agent
+    /// context, and warned (not failed) on by receiving orchestrators.
     PatchRequirements {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -430,16 +496,17 @@ enum Commands {
         requirements_file: String,
     },
 
-    /// Export a .clan as a single JSON blob for SDK-less agents.
+    /// Export a .clan as one JSON blob, for agents without the SDK.
     ExportStatic {
         file: PathBuf,
         /// Output JSON file (defaults to stdout).
         #[arg(long)]
         output: Option<PathBuf>,
     },
-    /// Pack a new .clan directly from an HTML file — no JSON encoding needed.
-    /// The HTML file may contain an optional YAML frontmatter block (between --- markers)
-    /// at the very top to supply structured data and a decision entry.
+    /// Pack a new .clan from an HTML file (frontmatter carries data).
+    ///
+    /// The HTML file may start with a YAML frontmatter block (between ---
+    /// markers) with `structured:` data and a `decision:` entry.
     PackHtml {
         /// Parent .clan file.
         parent: PathBuf,
@@ -479,17 +546,9 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
-    /// Print a compact agent-oriented quick reference (< 200 tokens).
-    /// Use this instead of --help when operating as an AI agent.
+    /// Old entry point for agents: now prints what `clan` prints.
+    #[command(hide = true)]
     AgentHelp,
-    /// Several people and their agents edit one git repo at the same time:
-    /// create, invite, join, run, submit, status, resolve, leave, seat.
-    /// Works with members who run Python clansync (CLAN sync protocol v0.3).
-    #[cfg(feature = "sync")]
-    Sync {
-        #[command(subcommand)]
-        cmd: sync::SyncCmd,
-    },
 }
 
 #[derive(Subcommand)]
@@ -560,16 +619,114 @@ fn maybe_show_welcome_banner() {
         return;
     }
     eprintln!(
-        "{WELCOME_BANNER}\n  CLAN v{} — Context and Live Agent Notation\n  Documents that carry their own context. Run `clan agent-help` to get started.\n",
+        "{WELCOME_BANNER}\n  CLAN v{} — Context and Live Agent Notation\n  Task files and live repo sync for AI agents. Run `clan` to see where you stand.\n",
         env!("CARGO_PKG_VERSION")
     );
 }
 
-fn main() -> Result<()> {
+fn main() {
     maybe_show_welcome_banner();
+    let args: Vec<String> = std::env::args().collect();
+    // `clan help [topic]`: topics first; `clan help <command>` stays clap's.
+    if args.get(1).map(String::as_str) == Some("help") {
+        match args.get(2).map(String::as_str) {
+            None => {
+                print!("{}", guide::index());
+                return;
+            }
+            Some(t) => {
+                if let Some(text) = guide::topic(t) {
+                    print!("{text}");
+                    return;
+                }
+            }
+        }
+    }
     let cli = Cli::parse();
     let hints = Hints::new(cli.quiet);
-    match cli.command {
+    let Some(command) = cli.command else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        print!("{}", guide::render(&guide::here(&cwd, None)));
+        return;
+    };
+    let what = command_name(&command);
+    let code = match run(command, &hints) {
+        Ok(code) => code,
+        Err(e) => {
+            let msg = format!("{e:#}");
+            eprintln!("error: {msg}");
+            if !msg.contains("try: ") {
+                eprintln!("try: clan {what} --help");
+            }
+            if what.starts_with("task") || what == "msg" || what == "next" {
+                work::USAGE
+            } else {
+                1
+            }
+        }
+    };
+    if code != 0 {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(code);
+    }
+}
+
+/// The command's name, for `try: clan <name> --help`.
+fn command_name(c: &Commands) -> &'static str {
+    match c {
+        Commands::Next { .. } => "next",
+        Commands::Task { .. } => "task",
+        Commands::Msg { .. } => "msg",
+        #[cfg(feature = "sync")]
+        Commands::Sync { .. } => "sync",
+        Commands::Create { .. } => "create",
+        Commands::Fork { .. } => "fork",
+        Commands::Merge { .. } => "merge",
+        Commands::Merge3 { .. } => "merge3",
+        Commands::GitSetup => "git-setup",
+        Commands::Inbox { .. } => "inbox",
+        Commands::Render { .. } => "render",
+        Commands::Board { .. } => "board",
+        Commands::Validate { .. } => "validate",
+        Commands::Read { .. } => "read",
+        Commands::Info { .. } => "info",
+        Commands::Pack { .. } => "pack",
+        Commands::Edit { .. } => "edit",
+        Commands::PatchHtml { .. } => "patch-html",
+        Commands::PatchData { .. } => "patch-data",
+        Commands::PatchSchema { .. } => "patch-schema",
+        Commands::PatchDecision { .. } => "patch-decision",
+        Commands::PatchState { .. } => "patch-state",
+        Commands::PatchContext { .. } => "patch-context",
+        Commands::PatchAsset { .. } => "patch-asset",
+        Commands::PatchRequirements { .. } => "patch-requirements",
+        Commands::ExportStatic { .. } => "export-static",
+        Commands::PackHtml { .. } => "pack-html",
+        Commands::AgentHelp => "agent-help",
+    }
+}
+
+/// Run one command; its exit code.
+fn run(command: Commands, hints: &Hints) -> Result<i32> {
+    match command {
+        Commands::Next { who } => return work::next(who),
+        Commands::Task { cmd } => return work::task(cmd, hints),
+        Commands::Msg {
+            to,
+            text,
+            task,
+            no_submit,
+            who,
+        } => return work::msg(to, text, task, no_submit, who, hints),
+        _ => {}
+    }
+    run_file(command, hints).map(|()| 0)
+}
+
+fn run_file(command: Commands, hints: &Hints) -> Result<()> {
+    match command {
+        Commands::Next { .. } | Commands::Task { .. } | Commands::Msg { .. } => unreachable!(),
         Commands::Create {
             title,
             brief,
@@ -600,7 +757,7 @@ fn main() -> Result<()> {
                 template,
                 schema,
                 requirements,
-                &hints,
+                hints,
             )
         }
         Commands::Fork {
@@ -608,22 +765,22 @@ fn main() -> Result<()> {
             agents,
             output_dir,
             context_dir,
-        } => cmd_fork(parent, agents, output_dir, context_dir, &hints),
+        } => cmd_fork(parent, agents, output_dir, context_dir, hints),
         Commands::Merge {
             branches,
             output,
             policies,
             prune_namespaces,
             delta,
-        } => cmd_merge(branches, output, policies, prune_namespaces, delta, &hints),
+        } => cmd_merge(branches, output, policies, prune_namespaces, delta, hints),
         Commands::Merge3 {
             base,
             ours,
             theirs,
             output,
             fail_on_conflict,
-        } => cmd_merge3(base, ours, theirs, output, fail_on_conflict, &hints),
-        Commands::GitSetup => cmd_git_setup(&hints),
+        } => cmd_merge3(base, ours, theirs, output, fail_on_conflict, hints),
+        Commands::GitSetup => cmd_git_setup(hints),
         Commands::Inbox {
             agent,
             paths,
@@ -646,20 +803,20 @@ fn main() -> Result<()> {
                 lease: Some(std::time::Duration::from_secs(lease)),
             };
             if board {
-                cmd_inbox_board(opts, &hints)
+                cmd_inbox_board(opts, hints)
             } else {
                 let wait = wait.then_some((interval, timeout));
-                cmd_inbox(opts, wait, &hints)
+                cmd_inbox(opts, wait, hints)
             }
         }
-        Commands::Render { files, template } => cmd_render(files, template, &hints),
+        Commands::Render { files, template } => cmd_render(files, template, hints),
         Commands::Board {
             dir,
             output,
             lease,
             template,
-        } => cmd_board(dir, output, lease, template, &hints),
-        Commands::Validate { file, strict } => cmd_validate(file, strict, &hints),
+        } => cmd_board(dir, output, lease, template, hints),
+        Commands::Validate { file, strict } => cmd_validate(file, strict, hints),
         Commands::Read { section } => cmd_read(section),
         Commands::Info { file } => cmd_info(file),
         Commands::Pack {
@@ -669,7 +826,7 @@ fn main() -> Result<()> {
             schema,
             delta,
             model,
-        } => cmd_pack(parent, output_json, output, schema, delta, model, &hints),
+        } => cmd_pack(parent, output_json, output, schema, delta, model, hints),
         Commands::Edit { file } => cmd_edit(file),
         Commands::PatchHtml {
             file,
@@ -720,7 +877,7 @@ fn main() -> Result<()> {
             rationale,
             pinned,
             no_decision,
-            &hints,
+            hints,
         ),
         Commands::PatchSchema { file, schema_file } => cmd_patch_schema(file, schema_file),
         Commands::PatchDecision {
@@ -730,7 +887,7 @@ fn main() -> Result<()> {
             action,
             rationale,
             pinned,
-        } => cmd_patch_decision(file, agent, model, action, rationale, pinned, &hints),
+        } => cmd_patch_decision(file, agent, model, action, rationale, pinned, hints),
         Commands::PatchState {
             file,
             json_file,
@@ -782,10 +939,11 @@ fn main() -> Result<()> {
             force,
         } => cmd_pack_html(
             parent, html_file, output, assets, schema, delta, agent, model, action, rationale,
-            pinned, force, &hints,
+            pinned, force, hints,
         ),
         Commands::AgentHelp => {
-            cmd_agent_help();
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            print!("{}", guide::agent_help(&guide::here(&cwd, None)));
             Ok(())
         }
         #[cfg(feature = "sync")]
@@ -1216,49 +1374,18 @@ fn cmd_git_setup(hints: &Hints) -> Result<()> {
     Ok(())
 }
 
-/// `rel` (a path, or a command starting with one, relative to the scan
-/// root) as seen from the current folder.
-fn shown(root: &std::path::Path, rel: &str) -> String {
-    let (path, rest) = rel.split_once(' ').unwrap_or((rel, ""));
-    let path = root.join(path);
-    let path = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| {
-            path.strip_prefix(cwd)
-                .ok()
-                .map(std::path::Path::to_path_buf)
-        })
-        .unwrap_or(path);
-    let path = match path.to_string_lossy() {
-        // A script in the current folder must be run as ./claim.sh.
-        p if !rest.is_empty() && !p.contains('/') => format!("./{p}"),
-        p => p.into_owned(),
-    };
-    if rest.is_empty() {
-        path
-    } else {
-        format!("{path} {rest}")
-    }
-}
-
-/// The hint for claiming a task (spec §24.6): one shared key, so two
-/// simultaneous claims collide and the second is refused.
-fn claim_hint(root: &std::path::Path, file: &str, task: &str, me: &str) -> String {
-    format!(
-        "claim: clan patch-data {} --set owner={me} --set status=claimed --agent {me} \
-         --action \"claimed {task}\", then clansync submit; if clansync status says PAUSED \
-         you lost the race: clansync resolve, then take another",
-        shown(root, file)
-    )
+/// The hint for claiming a task (spec §24.6).
+fn claim_hint(task: &str, me: &str) -> String {
+    format!("claim: clan task claim {task} --agent {me} (exit 1: taken, take another)")
 }
 
 /// The hint for taking over a stale claim (spec §24.6).
-fn takeover_hint(root: &std::path::Path, task: &clan_sdk::inbox::Task, me: &str) -> String {
+fn takeover_hint(task: &clan_sdk::inbox::Task, me: &str) -> String {
     format!(
         "take over stale {} from {}: {}",
         task.id,
         task.owner.as_deref().unwrap_or("?"),
-        shown(root, &task.takeover_command(me)),
+        task.takeover_command(me),
     )
 }
 
@@ -1276,10 +1403,10 @@ fn cmd_inbox_board(opts: InboxOptions, hints: &Hints) -> Result<()> {
     }
     let mut next = Vec::new();
     if let Some(task) = board.first_ready() {
-        next.push(claim_hint(&board.root, &task.file, &task.id, &board.agent));
+        next.push(claim_hint(&task.id, &board.agent));
     }
     if let Some(task) = board.first_stale() {
-        next.push(takeover_hint(&board.root, task, &board.agent));
+        next.push(takeover_hint(task, &board.agent));
     }
     hints.emit(&next);
     Ok(())
@@ -1316,10 +1443,8 @@ fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Res
     let item = |kind| report.items.iter().find(|i| i.kind == kind);
     if let Some(item) = item(clan_sdk::ItemKind::OwnStale) {
         next.push(format!(
-            "others may take {} over now: record progress in {}, or run {} (any change to the task file keeps it yours)",
-            item.key,
-            shown(&report.root, &item.file),
-            shown(&report.root, &item.detail),
+            "others may take {} over now: keep it with {}",
+            item.key, item.detail,
         ));
     }
     if let Some(item) = report
@@ -1327,21 +1452,25 @@ fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Res
         .iter()
         .find(|i| i.kind == clan_sdk::ItemKind::Ready)
     {
-        next.push(claim_hint(&report.root, &item.file, &item.key, me));
+        next.push(claim_hint(&item.key, me));
     }
     if let Some(item) = item(clan_sdk::ItemKind::Stale) {
         next.push(format!(
-            "take over {} from {}: {} (only while it is still stale; the owner may come back)",
-            item.key,
-            item.from,
-            shown(&report.root, &item.detail),
+            "take over {} from {}: {} (only while it is still stale)",
+            item.key, item.from, item.detail,
         ));
     }
     if let Some(item) = item(clan_sdk::ItemKind::Message) {
+        // On a task: reply there; otherwise from your plan file.
+        let task_id = ClanFile::open(report.root.join(format!("{}.clan", item.thread)))
+            .ok()
+            .and_then(|c| c.read_entry("shared/data.yaml").ok())
+            .and_then(|b| serde_yaml::from_slice::<serde_yaml::Value>(&b).ok())
+            .and_then(|d| d.get("task").and_then(|t| t.as_str().map(String::from)));
+        let on = task_id.map(|t| format!(" --task {t}")).unwrap_or_default();
         next.push(format!(
-            "reply from a file only you write (your branch of {}, or your plan file): \
-             clan patch-data <file> --namespace --agent {me} --action reply --set \"msg_{me}_<NNN>=<HH:MM>Z to:{} | <text>\"",
-            item.thread, item.from
+            "reply: clan msg {} \"<text>\"{on} --agent {me}",
+            item.from
         ));
     }
     if report.recorded && !report.items.is_empty() {
@@ -1923,94 +2052,6 @@ fn cmd_edit(file: PathBuf) -> Result<()> {
     std::fs::write(&file, &bytes)?;
     eprintln!("Updated {}", file.display());
     Ok(())
-}
-
-fn cmd_agent_help() {
-    println!("CLAN v{} AGENT PROTOCOL", env!("CARGO_PKG_VERSION"));
-    print!(
-        r#"Format: ZIP archive (.clan). Mutate ONLY via CLI.
-
-# READ
-clan read agent <file>    => Context, state, data, history (USE THIS FIRST)
-clan read human <file>    => Rendered HTML
-clan info <file>          => Manifest/lineage
-
-# WRITE (Full Replace)
-1. JSON Mode: clan pack --output <out> [--schema <schema>] <in> <json_file>
-API Input Wrapper:
-{{"mode":"full-html","structured":{{...}},"human":{{"html":"...","css":"...","assets":{{"img.png":"..."}}}},"decision":{{"agent":"X","action":"Y","rationale":"Z"}}}}
-*(Note: output-schema.json ONLY validates the 'structured' payload object, not this API wrapper)*
-
-2. HTML Mode (Token-efficient): clan pack-html --output <out> [--schema <schema>] [--agent X --action Y] <in> <html_file>
-API Input Wrapper:
----
-structured: {{...}}
-decision: {{agent: X, action: Y, rationale: Z}}
----
-<!DOCTYPE html><html>...
-(Hint: Use {{{{key}}}} for templating, or window.__CLAN__.data in JS)
-(Hint: frontmatter `structured:` MERGE-PATCHES shared/data.yaml — fields you OMIT are KEPT from prior hops. Only restate what you change; do NOT re-transcribe carried data.)
-(Hint: --agent/--action on pack-html records an inline attribution entry — same as patch-data; or put `decision:` in frontmatter.)
-
-# WRITE PATH — pick the right command
-data only       → patch-data   (surgical, branch-safe, lowest cost)
-view only       → pack-html    (full HTML replacement, expensive — use sparingly)
-data + view     → pack-html with structured: frontmatter  (legitimate but heavier)
-decision only   → patch-decision
-pack-html blocks if structured: is present but the view is unchanged; pass --force to override.
-
-# PATCH (In-place, Lowest Token Cost, Preferred)
-1. DOM: clan patch-html <file> <patch_file> --selector '#id' [--patch-action append|prepend|replace|before|after] --agent X --action Y
-   (attribution REQUIRED; or a `decision:` block in frontmatter, or --no-decision)
-   --selector targets the element (e.g. '#risk-rows' to add a <tr> INSIDE that tbody); --patch-action defaults to append.
-   WITHOUT --selector the fragment lands at the end of <body> — so a bare <tr> ends up OUTSIDE its table. Always pass --selector for in-element edits.
-   (--action is the attribution verb for the decision chain; --patch-action is the DOM operation. They are different.)
-Equivalent via frontmatter (if you prefer a self-describing patch file):
----
-mode: patch-html
-patch_selector: '#risk-rows'
-patch_action: 'append' | 'prepend' | 'replace' | 'before' | 'after'
----
-<tr><td>New row</td></tr>
-
-2. Data: clan patch-data <file> <json-or-inline> --agent X --action Y [--rationale Z] [--pinned]
-      <json> may be a file, `-` (stdin), or an inline JSON string. Or set scalars: --set key=value (repeatable).
-      RFC7396 Merge Patch of shared/data.yaml (MUST conform to output-schema.json); keys you omit are KEPT.
-      Arrays REPLACE by default — to add an item use --append <key> (repeatable; concatenates instead).
-      Attribution is REQUIRED: --agent + --action record the change with exact fields_changed. Use --no-decision to skip.
-      Any command taking --agent also takes --model M (default: $CLAN_MODEL) to record the model you run on.
-3. State: clan patch-state <file> <json|-|inline> [--set key=value]   (RFC7396 Merge Patch agent/state.yaml)
-4. Notes: clan patch-context <file> <md> [--append]
-5. History: clan patch-decision <file> --agent X --action Y --rationale Z
-6. Asset: clan patch-asset <file> <path/in/zip> <local_file> --agent X --action Y   (attribution REQUIRED; or --no-decision)
-7. Schema: clan patch-schema <file> <schema.json>
-
-# PARALLEL (fork/join, spec S24)
-clan fork <file> --agents a,b,c --output-dir <dir>   => one branch per agent
-On a BRANCH file: write ONLY your namespace agents/<you>/ :
-  clan patch-data <branch> <json> --namespace        (your data)
-  clan patch-decision <branch> --agent <you> ...     (auto-routed)
-clan merge <branches...> --output <out> [--policy key=append|max|min|last-write|agent-priority]
-clan read report <file>   => contested keys (adjudicate in one step: patch-data <file> <json> --agent <you> --action "adjudicated <key>")
-(Tip: prose fields siblings also write — assumptions/summary/notes — collide under last-write. Prefix with your agent id, or merge with --policy <key>=append.)
-clan fork ... --context-dir <dir>   => per-branch task: <agent>.md becomes that branch's context
-
-# VIEW (optional, spec S23)
-clan create/pack --no-render  => agent-only file (no HTML at each hop)
-clan create --schema <file>   => seed a real output schema (field guidance for agents)
-clan render <file>            => materialise the human view on demand
-clan render --template task <files...>  => live view (fields + who-did-what timeline), written once;
-                                 re-running changes nothing. Templates: built in, or .clan/templates/<name>.html
-clan create --template task ...         => start a file with that view
-clan board <dir> [-o board.clan|board.html]  => one page over all task files (snapshot; don't commit it)
-clan patch-requirements <file> <yaml>  => declare tool/capability needs (agent/requirements.yaml)
-
-# VERIFY
-clan validate <file>
-
-Commands print `next:` hints gated on file state (suppress: --quiet / CLAN_NO_HINTS=1).
-"#
-    );
 }
 
 fn open(path: &PathBuf) -> Result<ClanFile> {

@@ -700,27 +700,14 @@ impl Task {
         }
     }
 
-    /// The folder of the task's file, as a prefix: `tasks/`, or `./`. The
-    /// repository's `claim.sh` and `beat.sh` live next to the task files.
-    fn script_dir(&self) -> String {
-        match self.file.rsplit_once('/') {
-            Some((dir, _)) => format!("{dir}/"),
-            None => "./".into(),
-        }
-    }
-
     /// The command for `agent` to take this task over from its owner.
     pub fn takeover_command(&self, agent: &str) -> String {
-        format!(
-            "{}claim.sh --takeover {} {agent}",
-            self.script_dir(),
-            self.id
-        )
+        format!("clan task takeover {} --agent {agent}", self.id)
     }
 
     /// The command for the owner to keep its claim fresh.
     pub fn beat_command(&self, agent: &str) -> String {
-        format!("{}beat.sh {} {agent}", self.script_dir(), self.id)
+        format!("clan task beat {} --agent {agent}", self.id)
     }
 
     fn read(
@@ -1425,6 +1412,15 @@ fn collect_thread(agent: &str, thread: &str, files: &[Loaded], out: &mut Collect
                 continue;
             }
             for d in list {
+                // A decision that only wrote messages (or progress notes) is
+                // not news of its own: the message is reported as such.
+                if fields_changed(d).is_some_and(|f| {
+                    !f.is_empty()
+                        && f.iter()
+                            .all(|k| k.starts_with("msg_") || k.starts_with("progress_"))
+                }) {
+                    continue;
+                }
                 let Some(d) = Decision::read(d, owner.as_deref()) else {
                     continue;
                 };
@@ -2161,6 +2157,33 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_only_wrote_a_message_is_not_a_decision_item() {
+        let t = Tmp::new("msgstep");
+        let steps: &[D] = &[
+            CREATED,
+            ("d_1", "shrey", "claimed T05", &["owner", "status"]),
+            ("d_2", "sai", "message to shrey", &["msg_sai_001"]),
+            ("d_3", "sai", "progress on T05", &["progress_sai"]),
+        ];
+        task_file(
+            &t,
+            "T05",
+            "Parser",
+            "status: claimed\nowner: shrey\nmsg_sai_001: '16:20Z to:shrey | hi'\n",
+            steps,
+        );
+        let r = t.run("shrey", false, false);
+        let kinds: Vec<ItemKind> = r.items.iter().map(|i| i.kind).collect();
+        assert_eq!(
+            kinds,
+            [ItemKind::Message, ItemKind::Decision],
+            "{:?}",
+            descriptions(&r)
+        );
+        assert_eq!(r.items[1].key, "created", "only the chair's step");
+    }
+
+    #[test]
     fn not_by_bars_an_agent_or_the_owner_of_a_task() {
         let t = Tmp::new("notby");
         task_file(&t, "T01", "A", "status: done\nowner: shrey\n", &[CREATED]);
@@ -2508,7 +2531,7 @@ mod tests {
     }
 
     const STALE_T49: &str = "tasks/T49 stale: claimed by sai, no change here for 11 min \
-                             (lease 10 min); take over: tasks/claim.sh --takeover T49 shrey";
+                             (lease 10 min); take over: clan task takeover T49 --agent shrey";
 
     #[test]
     fn a_claim_is_stale_after_its_lease_and_not_before() {
@@ -2567,7 +2590,7 @@ mod tests {
             keys(peek_with(&t, "shrey", None)),
             vec![
                 "T49 stale: claimed by sai, no change here for 90 s (lease 60 s); \
-                  take over: tasks/claim.sh --takeover T49 shrey"
+                  take over: clan task takeover T49 --agent shrey"
             ],
             "T49's lease is 60 s; T50's is an hour"
         );
@@ -2579,7 +2602,7 @@ mod tests {
             keys(peek_with(&t, "shrey", Some(1))),
             vec![
                 "T49 stale: claimed by sai, no change here for 90 s (lease 1 s); \
-                 take over: tasks/claim.sh --takeover T49 shrey"
+                 take over: clan task takeover T49 --agent shrey"
             ],
             "T50 keeps its own hour"
         );
@@ -2625,7 +2648,7 @@ mod tests {
             board_lines(&r),
             vec![
                 "tasks/T49 your claim is stale here (11 min): land progress or \
-                  tasks/beat.sh T49 sai"
+                  clan task beat T49 --agent sai"
             ]
         );
         assert_eq!(r.items[0].kind, ItemKind::OwnStale);

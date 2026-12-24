@@ -2093,7 +2093,7 @@ fn inbox_board_ready_and_wait() {
         "{board}"
     );
     assert!(
-        stderr(&out).contains("next: claim: clan patch-data"),
+        stderr(&out).contains("next: claim: clan task claim T09 --agent sai"),
         "{}",
         stderr(&out)
     );
@@ -2113,8 +2113,7 @@ fn inbox_board_ready_and_wait() {
         "{text}"
     );
     assert!(
-        stderr(&out)
-            .contains("--set owner=sai --set status=claimed --agent sai --action \"claimed T09\""),
+        stderr(&out).contains("next: claim: clan task claim T09 --agent sai"),
         "{}",
         stderr(&out)
     );
@@ -2241,7 +2240,7 @@ fn inbox_reports_a_stale_claim() {
     assert_eq!(
         text,
         "tasks/T49  stale: claimed by shrey-b, no change here for 11 min (lease 10 min); \
-         take over: tasks/claim.sh --takeover T49 sai\n\
+         take over: clan task takeover T49 --agent sai\n\
          inbox: 1 new for sai (1 stale, 0 messages, 0 decisions) in 1 thread\n"
     );
     assert!(
@@ -2249,7 +2248,7 @@ fn inbox_reports_a_stale_claim() {
         "{hints}"
     );
     assert!(
-        hints.contains("tasks/claim.sh --takeover T49 sai"),
+        hints.contains("clan task takeover T49 --agent sai"),
         "{hints}"
     );
     assert_eq!(inbox("sai", &[]).0, "inbox: nothing new for sai\n", "once");
@@ -2258,7 +2257,7 @@ fn inbox_reports_a_stale_claim() {
     assert!(
         text.starts_with(
             "tasks/T49  your claim is stale here (11 min): land progress or \
-             tasks/beat.sh T49 shrey-b\n"
+             clan task beat T49 --agent shrey-b\n"
         ),
         "{text}"
     );
@@ -2666,4 +2665,247 @@ fn board_is_a_deterministic_snapshot_kept_out_of_the_repo() {
     let out = clan(&["board", lone.path().to_str().unwrap()]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("pass -o FILE"), "{}", stderr(&out));
+}
+
+// --- The guide built into clan: token budgets (spec §27.4) ---
+
+/// Run clan in `dir` with a clean agent environment.
+fn clan_in(dir: &Path, args: &[&str], agent: Option<&str>) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_clan"));
+    cmd.args(args)
+        .current_dir(dir)
+        .env("CLAN_NO_BANNER", "1")
+        .env("XDG_STATE_HOME", dir.join(".state"))
+        .env_remove("CLAN_MODEL")
+        .env_remove("CLAN_AGENT");
+    if let Some(a) = agent {
+        cmd.env("CLAN_AGENT", a);
+    }
+    cmd.output().expect("failed to run clan binary")
+}
+
+fn words(s: &str) -> usize {
+    s.split_whitespace().count()
+}
+
+/// `clan` with no arguments, in a state: exit 0, at most 120 words, a
+/// next: line; returns the output.
+fn no_args(dir: &Path, agent: Option<&str>) -> String {
+    let out = clan_in(dir, &[], agent);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(words(&text) <= 120, "{} words:\n{text}", words(&text));
+    assert!(text.contains("\nnext: "), "{text}");
+    text
+}
+
+#[test]
+fn no_args_says_where_you_stand_within_budget() {
+    // Outside git.
+    let lone = tempfile::tempdir().unwrap();
+    let text = no_args(lone.path(), None);
+    assert!(text.contains("not in a git repo"), "{text}");
+
+    // A git repo with no session.
+    let d = tempfile::tempdir().unwrap();
+    let repo = d.path().join("calc");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let text = no_args(&repo, None);
+    assert!(text.contains("no clan sync session"), "{text}");
+    assert!(text.contains("next: clan sync join"), "{text}");
+    assert!(text.contains("clan help human"), "{text}");
+
+    // Two tasks, one ready for clan-sai-a.
+    for (id, needs) in [("T1", "none"), ("T2", "T1")] {
+        let out = clan_in(
+            &repo,
+            &[
+                "task",
+                "new",
+                id,
+                "Parse",
+                "--brief",
+                "b",
+                "--needs",
+                needs,
+                "--agent",
+                "clan-shrey",
+            ],
+            None,
+        );
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(stdout(&out).contains("local only"), "{}", stdout(&out));
+    }
+
+    // Joined on this laptop, not running.
+    let home = repo.join(".git").join("clan-sync");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("session2.json"), r#"{"v":2,"me":"shrey"}"#).unwrap();
+    let text = no_args(&repo, None);
+    assert!(text.contains("joined as shrey, not running"), "{text}");
+    assert!(text.contains("next: clan sync run"), "{text}");
+
+    // Running (a live pid, a fresh status), no agent id.
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let status = serde_json::json!({"v": 2, "at": at, "pid": std::process::id(), "me": "shrey",
+        "leader": "sai", "members": ["sai", "shrey"], "seats": {}});
+    std::fs::write(home.join("status.json"), status.to_string()).unwrap();
+    let text = no_args(&repo, None);
+    assert!(text.contains("running (leader sai, 2 members)"), "{text}");
+    assert!(
+        text.contains("next: export CLAN_AGENT=clan-shrey"),
+        "{text}"
+    );
+
+    // Running, an agent id, a task ready for it.
+    let text = no_args(&repo, Some("clan-shrey-a"));
+    assert!(
+        text.contains("you: clan-shrey-a (from CLAN_AGENT)"),
+        "{text}"
+    );
+    assert!(text.contains("1 ready for you"), "{text}");
+    assert!(text.contains("next: clan task claim T1"), "{text}");
+    let out = clan_in(&repo, &["next"], Some("clan-shrey-a"));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stdout(&out).starts_with("next: clan task claim T1"));
+}
+
+#[test]
+fn every_help_topic_fits_its_budget() {
+    let d = tempfile::tempdir().unwrap();
+    let index = stdout(&clan_in(d.path(), &["help"], None));
+    assert!(words(&index) <= 120, "{index}");
+    let topics: Vec<&str> = index
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.strip_prefix("  "))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert_eq!(
+        topics,
+        ["start", "loop", "task", "sync", "files", "parallel", "view", "human", "rules"]
+    );
+    for t in topics {
+        let out = clan_in(d.path(), &["help", t], None);
+        assert!(out.status.success());
+        let text = stdout(&out);
+        assert!(words(&text) <= 200, "clan help {t}: {} words", words(&text));
+        assert!(
+            text.trim_end()
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with("next: "),
+            "{t}"
+        );
+    }
+    // `clan help <command>` is still the command's help.
+    let out = clan_in(d.path(), &["help", "create"], None);
+    assert!(
+        stdout(&out).contains("Usage: clan create"),
+        "{}",
+        stdout(&out)
+    );
+    // agent-help, for old prompts: short and pointing at the guide.
+    let text = stdout(&clan_in(d.path(), &["agent-help"], None));
+    assert!(words(&text) <= 150, "agent-help: {} words", words(&text));
+    assert!(text.contains("clan help <topic>"), "{text}");
+}
+
+#[test]
+fn task_commands_answer_with_exit_codes() {
+    let d = tempfile::tempdir().unwrap();
+    let repo = d.path();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let run = |args: &[&str], agent: Option<&str>| clan_in(repo, args, agent);
+    let out = run(
+        &["task", "new", "T1", "One", "--brief", "b"],
+        Some("clan-sai"),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // No agent id: a usage error that says what to try.
+    let out = run(&["task", "claim", "T1"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("try: export CLAN_AGENT="),
+        "{}",
+        stderr(&out)
+    );
+    // Unknown task: usage, with try:.
+    let out = run(&["task", "claim", "T9"], Some("clan-sai-a"));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("try: clan task list"),
+        "{}",
+        stderr(&out)
+    );
+    // Claim: yours (0); again: still yours (0); someone else: no (1).
+    let out = run(&["task", "claim", "T1", "--json"], Some("clan-sai-a"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["live"], false);
+    assert!(v["text"].as_str().unwrap().contains("nothing was sent"));
+    assert_eq!(
+        run(&["task", "claim", "T1"], Some("clan-sai-a"))
+            .status
+            .code(),
+        Some(0)
+    );
+    let out = run(&["task", "claim", "T1"], Some("clan-bob"));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("take another"), "{}", stdout(&out));
+    // Only the holder finishes; done twice is still done.
+    assert_eq!(
+        run(&["task", "done", "T1", "-m", "x"], Some("clan-bob"))
+            .status
+            .code(),
+        Some(1)
+    );
+    let out = run(
+        &["task", "done", "T1", "-m", "built it"],
+        Some("clan-sai-a"),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("T1 is done, by you."));
+    assert_eq!(
+        run(&["task", "done", "T1", "-m", "x"], Some("clan-sai-a"))
+            .status
+            .code(),
+        Some(0)
+    );
+    // A message lands in the task file; the recipient's inbox shows it.
+    let out = run(
+        &["msg", "clan-bob", "thanks", "--task", "T1"],
+        Some("clan-sai-a"),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("msg_clan-sai-a_001"));
+    let inbox = stdout(&run(&["inbox", "clan-bob", "--peek"], None));
+    assert!(inbox.contains("message from clan-sai-a"), "{inbox}");
+    let show = stdout(&run(&["task", "show", "T1"], None));
+    assert!(show.contains("clan-sai-a built T1: built it"), "{show}");
+    // No session: start or join one.
+    let out = run(&["next"], Some("clan-sai-a"));
+    assert!(
+        stdout(&out).contains("next: clan sync join"),
+        "{}",
+        stdout(&out)
+    );
+    // In a running session with nothing left: clan next exits 1, says how to wait.
+    let home = repo.join(".git").join("clan-sync");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("session2.json"), r#"{"v":2,"me":"sai"}"#).unwrap();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let status = serde_json::json!({"v": 2, "at": at, "pid": std::process::id(), "seats": {}});
+    std::fs::write(home.join("status.json"), status.to_string()).unwrap();
+    let out = run(&["next"], Some("clan-sai-a"));
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(stdout(&out).contains("--wait"));
 }
