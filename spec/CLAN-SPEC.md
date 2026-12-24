@@ -1282,8 +1282,9 @@ The merge reads raw YAML, not a version's typed model, so fields from newer CLAN
 
 Agents sharing a repository talk through `.clan` files. By convention:
 
+- **Clan agents** are the agents working in the repository, named by the person they act for: `clan-<person>` is a person's lead clan agent, `clan-<person>-<letter>` (`clan-shrey-a`, `clan-shrey-b`, ...) are that person's worker clan agents, and plain `<person>` is the person acting directly. Older ids map to the same person: `claude-<person>` (an old lead) and `<person>-<letter>` (an old worker). Tools that view a repository (Section 23 templates, `clan board`) group and colour agents by that person.
 - A **thread** is `X.clan` together with every `X/*.clan` (fork branches), named `X` relative to the repository root, e.g. `tasks/T03`. Closing a thread merges any branches into `X.clan` and removes `X/`; the namespaces stay in the merged file.
-- A **message** is a data key `msg_<sender>_<NNN>` whose string value names its recipients with a `to:` token: `to:<agent-id>`, `to:<a>,<b>` or `to:all`, e.g. `16:23Z to:claude-shrey | T03 bug: ...`. Write it in a file only you write (your branch, or your plan file) with `patch-data --namespace`.
+- A **message** is a data key `msg_<sender>_<NNN>` whose string value names its recipients with a `to:` token: `to:<agent-id>`, `to:<a>,<b>` or `to:all`, e.g. `16:23Z to:clan-shrey | T03 bug: ...`. Write it in a file only you write (your branch, or your plan file) with `patch-data --namespace`.
 - A **task** is a thread whose shared data has a `task` key. Its keys: `task` (the id, e.g. `T09`), `status` (`open`, `claimed` or `done`), `owner` (an agent id, or `none`), `needs` (task ids, comma- or space-separated, or `none`), `not_by` (`none`, an agent id, or `owner of <task>`; several separated by commas), and optionally `files` and `symbols` (comma-separated: what the task may touch, so two agents can work in one file on different functions) and `lease` (seconds; see below). Its title is the manifest `title`.
 
 **Claiming by shared key.** Work is not assigned in advance: whoever is free takes the next ready task by writing the task's **shared** data directly, in `X.clan` itself:
@@ -1317,12 +1318,12 @@ Output is one line per item, then a count of each kind, or `inbox: nothing new f
 
 ```
 tasks/T09  ready to claim: Parse numbers  [files: calc/parser.py; symbols: parse_number]
-tasks/T02  done by claude-sai: Parser
-tasks/T07  claimed by claude-sai (not you)
-tasks/T49  stale: claimed by claude-bob, no change here for 11 min (lease 10 min); take over: tasks/claim.sh --takeover T49 claude-shrey
-tasks/T03  message from claude-sai: 16:23Z to:claude-shrey | T03 bug: ...
-tasks/T03  claude-sai decided "bug in T03": Expected: CalcError
-inbox: 6 new for claude-shrey (1 ready, 1 done, 1 claimed, 1 stale, 1 message, 1 decision) in 5 threads
+tasks/T02  done by clan-sai: Parser
+tasks/T07  claimed by clan-sai-a (not you)
+tasks/T49  stale: claimed by clan-bob-b, no change here for 11 min (lease 10 min); take over: tasks/claim.sh --takeover T49 clan-shrey-a
+tasks/T03  message from clan-sai: 16:23Z to:clan-shrey-a | T03 bug: ...
+tasks/T03  clan-sai decided "bug in T03": Expected: CalcError
+inbox: 6 new for clan-shrey-a (1 ready, 1 done, 1 claimed, 1 stale, 1 message, 1 decision) in 5 threads
 ```
 
 For a ready task the `next:` hint is the claim command above; for a stale task, the takeover command; for the owner's notice, the beat command. It exits 0 either way. Members are read as raw YAML, so files from newer CLAN versions are read too; an unreadable file is skipped with a warning on stderr.

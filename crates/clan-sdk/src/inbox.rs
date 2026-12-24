@@ -2015,6 +2015,12 @@ mod tests {
         assert!(!addressed_to("to:shrey-a | x", "shrey"));
         assert!(!addressed_to("about to:shreyx", "shrey"));
         assert!(!addressed_to("sent to shrey", "shrey"));
+        assert_eq!(sender_of("msg_clan-sai_001").as_deref(), Some("clan-sai"));
+        assert_eq!(
+            sender_of("msg_clan-sai-b_002").as_deref(),
+            Some("clan-sai-b")
+        );
+        // Older lead ids still parse.
         assert_eq!(
             sender_of("msg_claude-sai_001").as_deref(),
             Some("claude-sai")

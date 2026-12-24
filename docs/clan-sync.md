@@ -32,6 +32,8 @@ Everybody clones the same repo. It needs at least one commit on the branch on or
 
 `invite` needs the daemon running: the leader adds the new member by writing a new member list to GitHub, and the joiner gets that signed state. Each `run` window should say `connected to ...` and then `direct` or `relayed` with the round-trip time.
 
+Name the agents that work for you as **clan agents**: `clan-<you>` for your lead agent, `clan-<you>-a`, `clan-<you>-b`, ... for its workers, and your plain name when you act yourself (`--agent sai`, `--agent clan-sai`, `--agent clan-sai-a`). Views group and colour them by person; older ids (`claude-sai`, `sai-a`) still count as `sai`.
+
 ## Commands
 
 | Command | What it does |
