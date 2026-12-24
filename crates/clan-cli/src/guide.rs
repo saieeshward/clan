@@ -287,6 +287,7 @@ pub struct Repo {
     /// The folder's work tree (the main clone, or a seat).
     pub top: PathBuf,
     /// The common git dir (shared by every worktree of the clone).
+    #[cfg_attr(not(feature = "sync"), allow(dead_code))]
     pub common: PathBuf,
 }
 
@@ -414,6 +415,7 @@ pub struct Here {
 /// Look around `cwd`: files only, no network, no git process.
 pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
     let repo = find_repo(cwd);
+    #[cfg_attr(not(feature = "sync"), allow(unused_mut))]
     let mut sync = SyncHere::default();
     #[cfg(feature = "sync")]
     if let Some(r) = &repo {

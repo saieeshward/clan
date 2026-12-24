@@ -348,6 +348,7 @@ fn open(path: &Path) -> Result<ClanFile> {
 }
 
 /// Whether a submit landed.
+#[cfg_attr(not(feature = "sync"), allow(dead_code))]
 enum Landing {
     /// No session: only the file was written.
     Local,
@@ -1293,6 +1294,7 @@ impl Report {
     }
 }
 
+#[cfg_attr(not(feature = "sync"), allow(dead_code))]
 trait LeaseSecs {
     fn lease_secs(&self) -> Option<i64>;
 }
