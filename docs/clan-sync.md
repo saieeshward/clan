@@ -47,7 +47,7 @@ Name the agents that work for you as **clan agents**: `clan-<you>` for your lead
 | `clan sync task takeover T --epoch E [--agent A]` | Take over a task whose holder has been quiet for its claim lease (default 600 s, measured by the log's timestamps), from epoch E. |
 | `clan sync task beat\|done\|release T --epoch E [--agent A]` | Say you are still on it, that it is done, or give it back. |
 | `clan sync task status [T]` | Who holds what, at which epoch, and for how long they have been quiet. |
-| `clan sync status` | The leader, term, log and commit position, how far GitHub is behind, peers, open changes and pauses. |
+| `clan sync status [--json]` | The leader, term, log and commit position, how far GitHub is behind, peers, open changes and pauses. |
 | `clan sync resolve` | Bring a paused folder's conflicts into its files. |
 | `clan sync remove NAME` | Take a member off the member list (it cannot lead or vote any more). |
 | `clan sync leave [--force]` | With `run` running: take yourself off the member list, stop, and clean up. `--force` without `run` only cleans up this clone (a member then runs `remove`); it also removes the seats. |
