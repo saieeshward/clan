@@ -27,6 +27,13 @@ pub struct Opt<'a> {
     pub timeout: Option<Duration>,
 }
 
+/// What one git run printed.
+pub struct Raw {
+    pub code: Option<i32>,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+}
+
 /// One folder of a repository: the main clone or a linked worktree (a seat).
 #[derive(Clone, Debug)]
 pub struct Git {
@@ -86,6 +93,26 @@ impl Git {
 
     /// Run git; returns (exit code, stdout).
     pub fn exec(&self, args: &[&str], o: &Opt) -> Res<(i32, Vec<u8>)> {
+        let name = args.first().copied().unwrap_or("");
+        let r = self.exec_raw(args, o)?;
+        let Some(code) = r.code else {
+            return fail(format!("git {name} timed out"));
+        };
+        let ok: &[i32] = if o.ok.is_empty() { &[0] } else { o.ok };
+        if !ok.contains(&code) {
+            let e = String::from_utf8_lossy(&r.err);
+            return fail(format!("git {name}: {}", tail(e.trim(), 400)));
+        }
+        Ok((code, r.out))
+    }
+
+    /// Run git; exit code (None: killed after the timeout), stdout, stderr.
+    ///
+    /// Every run flushes what it writes to the disk before it returns
+    /// (`core.fsync=committed,reference`, spec rule 9). On Linux the child
+    /// dies with the thread that started it, so a push of a daemon killed
+    /// with -9 does not land minutes later.
+    pub fn exec_raw(&self, args: &[&str], o: &Opt) -> Res<Raw> {
         let mut cmd = Command::new("git");
         cmd.args([
             "-c",
@@ -94,6 +121,10 @@ impl Git {
             "commit.gpgSign=false",
             "-c",
             "core.quotePath=false",
+            "-c",
+            "core.fsync=committed,reference",
+            "-c",
+            "core.fsyncMethod=fsync",
         ])
         .args(args)
         .current_dir(&self.top)
@@ -118,6 +149,17 @@ impl Git {
         }
         if let Some(i) = o.index {
             cmd.env("GIT_INDEX_FILE", i);
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: prctl is async-signal-safe and touches only this child.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                    Ok(())
+                });
+            }
         }
         let name = args.first().copied().unwrap_or("");
         let mut child = cmd
@@ -144,29 +186,29 @@ impl Git {
         });
         let limit = o.timeout.unwrap_or(Duration::from_secs(120));
         let start = Instant::now();
+        let mut wait = Duration::from_micros(200);
         let status = loop {
             if let Some(s) = child.try_wait()? {
-                break s;
+                break Some(s);
             }
             if start.elapsed() > limit {
                 let _ = child.kill();
                 let _ = child.wait();
-                return fail(format!("git {name} timed out"));
+                break None;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_millis(5));
         };
         if let Some(w) = writer {
             let _ = w.join();
         }
         let out = t_out.join().unwrap_or_default();
-        let errb = t_err.join().unwrap_or_default();
-        let code = status.code().unwrap_or(-1);
-        let ok: &[i32] = if o.ok.is_empty() { &[0] } else { o.ok };
-        if !ok.contains(&code) {
-            let e = String::from_utf8_lossy(&errb);
-            return fail(format!("git {name}: {}", tail(e.trim(), 400)));
-        }
-        Ok((code, out))
+        let err = t_err.join().unwrap_or_default();
+        Ok(Raw {
+            code: status.map(|s| s.code().unwrap_or(-1)),
+            out,
+            err,
+        })
     }
 
     /// Run git, fail unless it exits 0; stdout as trimmed text.
@@ -378,6 +420,92 @@ impl Git {
         let msg = self.run(&["log", "-1", "--format=%B", rev]).ok()?;
         serde_json::from_str(&msg).ok()
     }
+
+    /// The objects reachable from `tip` and not from `base`, as one pack.
+    pub fn pack(&self, tip: &str, base: &str) -> Res<Vec<u8>> {
+        let inp = if base.is_empty() {
+            format!("{tip}\n")
+        } else {
+            format!("{tip}\n^{base}\n")
+        };
+        Ok(self
+            .exec(
+                &["pack-objects", "--revs", "--stdout", "-q"],
+                &Opt {
+                    inp: Some(inp.as_bytes()),
+                    ..Default::default()
+                },
+            )?
+            .1)
+    }
+
+    /// Store the objects of a pack, flushed to the disk.
+    pub fn unpack(&self, pack: &[u8]) -> Res<()> {
+        self.exec(
+            &["unpack-objects", "-q"],
+            &Opt {
+                inp: Some(pack),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    }
+
+    /// (sha, parents, message) of commits: the ones named, in that order.
+    pub fn commits(&self, shas: &[String]) -> Res<Vec<(String, Vec<String>, String)>> {
+        let mut all = vec![];
+        for part in shas.chunks(200) {
+            let mut args = vec!["log", "--no-walk=unsorted", "--format=%H%x00%P%x00%B%x01"];
+            args.extend(part.iter().map(String::as_str));
+            all.extend(parse_log(&self.run_raw(&args)?));
+        }
+        Ok(all)
+    }
+
+    /// (sha, parents, message) along the first-parent chain of `tip`,
+    /// newest first, at most `n`, stopping before `stop`.
+    pub fn chain(
+        &self,
+        tip: &str,
+        stop: Option<&str>,
+        n: usize,
+    ) -> Res<Vec<(String, Vec<String>, String)>> {
+        let range = match stop {
+            Some(s) => format!("{s}..{tip}"),
+            None => tip.to_string(),
+        };
+        let n = format!("-n{}", n.min(i32::MAX as usize));
+        Ok(parse_log(&self.run_raw(&[
+            "log",
+            "--first-parent",
+            &n,
+            "--format=%H%x00%P%x00%B%x01",
+            &range,
+        ])?))
+    }
+
+    fn run_raw(&self, args: &[&str]) -> Res<String> {
+        Ok(String::from_utf8_lossy(&self.exec(args, &Opt::default())?.1).to_string())
+    }
+}
+
+fn parse_log(out: &str) -> Vec<(String, Vec<String>, String)> {
+    out.split('\u{1}')
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| {
+            let r = r.trim_start_matches('\n');
+            let mut p = r.splitn(3, '\0');
+            let sha = p.next().unwrap_or("").to_string();
+            let parents = p
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .map(String::from)
+                .collect();
+            let msg = p.next().unwrap_or("").trim_end_matches('\n').to_string();
+            (sha, parents, msg)
+        })
+        .collect()
 }
 
 /// Decoded, trimmed output, as Python's `.decode(errors='replace').strip()`.
