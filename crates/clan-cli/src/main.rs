@@ -240,6 +240,9 @@ enum Commands {
         /// key wins). Measured with this machine's clock only.
         #[arg(long, value_name = "SECS", default_value_t = 600)]
         lease: u64,
+        /// Print the items as one JSON object.
+        #[arg(long, conflicts_with = "board")]
+        json: bool,
     },
     /// Write the human view of files (--template task: a live task page).
     ///
@@ -792,8 +795,12 @@ fn run_file(command: Commands, hints: &Hints) -> Result<()> {
             interval,
             timeout,
             lease,
+            json,
         } => {
-            anyhow::ensure!(lease > 0, "--lease must be at least 1 second");
+            anyhow::ensure!(
+                lease > 0,
+                "--lease must be at least 1 second. try: --lease 600"
+            );
             let opts = InboxOptions {
                 agent,
                 paths,
@@ -806,7 +813,7 @@ fn run_file(command: Commands, hints: &Hints) -> Result<()> {
                 cmd_inbox_board(opts, hints)
             } else {
                 let wait = wait.then_some((interval, timeout));
-                cmd_inbox(opts, wait, hints)
+                cmd_inbox(opts, wait, json, hints)
             }
         }
         Commands::Render { files, template } => cmd_render(files, template, hints),
@@ -1392,7 +1399,7 @@ fn takeover_hint(task: &clan_sdk::inbox::Task, me: &str) -> String {
 fn cmd_inbox_board(opts: InboxOptions, hints: &Hints) -> Result<()> {
     anyhow::ensure!(
         !opts.agent.trim().is_empty(),
-        "give your agent id: clan inbox <agent-id> --board [PATH...]"
+        "give your agent id. try: clan inbox <agent-id> --board [PATH...]"
     );
     let board = clan_sdk::inbox::board(&opts.agent, &opts.paths, opts.lease);
     for warning in &board.warnings {
@@ -1412,10 +1419,15 @@ fn cmd_inbox_board(opts: InboxOptions, hints: &Hints) -> Result<()> {
     Ok(())
 }
 
-fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Result<()> {
+fn cmd_inbox(
+    opts: InboxOptions,
+    wait: Option<(f64, u64)>,
+    json: bool,
+    hints: &Hints,
+) -> Result<()> {
     anyhow::ensure!(
         !opts.agent.trim().is_empty(),
-        "give your agent id: clan inbox <agent-id> [PATH...]"
+        "give your agent id. try: clan inbox <agent-id> [PATH...]"
     );
     let report = match wait {
         Some((interval, timeout)) => {
@@ -1434,10 +1446,27 @@ fn cmd_inbox(opts: InboxOptions, wait: Option<(f64, u64)>, hints: &Hints) -> Res
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
-    for line in report.lines() {
-        println!("{line}");
+    if json {
+        let kind = |k: clan_sdk::ItemKind| format!("{k:?}").to_lowercase();
+        let items: Vec<serde_json::Value> = report
+            .items
+            .iter()
+            .map(|i| {
+                serde_json::json!({"thread": i.thread, "kind": kind(i.kind), "from": i.from,
+                    "key": i.key, "text": i.text, "detail": i.detail, "file": i.file,
+                    "line": i.describe()})
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({"agent": report.agent, "items": items, "summary": report.summary()})
+        );
+    } else {
+        for line in report.lines() {
+            println!("{line}");
+        }
+        println!("{}", report.summary());
     }
-    println!("{}", report.summary());
     let me = &report.agent;
     let mut next = Vec::new();
     let item = |kind| report.items.iter().find(|i| i.kind == kind);

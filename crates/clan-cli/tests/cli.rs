@@ -2886,6 +2886,23 @@ fn task_commands_answer_with_exit_codes() {
     assert!(stdout(&out).contains("msg_clan-sai-a_001"));
     let inbox = stdout(&run(&["inbox", "clan-bob", "--peek"], None));
     assert!(inbox.contains("message from clan-sai-a"), "{inbox}");
+    let v: serde_json::Value = serde_json::from_str(&stdout(&run(
+        &["inbox", "clan-bob", "--peek", "--json"],
+        None,
+    )))
+    .unwrap();
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "message" && i["key"] == "msg_clan-sai-a_001"),
+        "{v}"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&stdout(&run(&["task", "list", "--json"], Some("clan-bob")))).unwrap();
+    assert_eq!(v[0]["task"], "T1");
+    assert_eq!(v[0]["status"], "done");
     let show = stdout(&run(&["task", "show", "T1"], None));
     assert!(show.contains("clan-sai-a built T1: built it"), "{show}");
     // No session: start or join one.

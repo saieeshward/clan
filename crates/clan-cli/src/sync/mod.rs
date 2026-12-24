@@ -551,7 +551,11 @@ pub enum SyncCmd {
         yes: bool,
     },
     /// Show the session, leader, open changes and pauses.
-    Status,
+    Status {
+        /// Print the running daemon's whole status as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Bring a paused folder's conflicts into its files, to fix and submit.
     Resolve,
     /// Leave the session; your files are unchanged.
@@ -589,7 +593,7 @@ pub fn main(cmd: SyncCmd) -> ! {
         SyncCmd::Task { .. } => "task",
         SyncCmd::Remove { .. } => "remove",
         SyncCmd::Refound { .. } => "refound",
-        SyncCmd::Status => "status",
+        SyncCmd::Status { .. } => "status",
         SyncCmd::Resolve => "resolve",
         SyncCmd::Leave { .. } => "leave",
         SyncCmd::Seat { .. } => "seat",
@@ -711,7 +715,7 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
         ),
         SyncCmd::Refound { name, yes } => cmd_refound(&h, &name, yes),
         SyncCmd::Resolve => ask(&h, json!({"cmd": "resolve"})),
-        SyncCmd::Status => cmd_status(&h),
+        SyncCmd::Status { json } => cmd_status(&h, json),
         SyncCmd::Seat {
             op,
             name,
@@ -1094,10 +1098,14 @@ fn strs(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn cmd_status(h: &Home) -> Res<()> {
+fn cmd_status(h: &Home, json: bool) -> Res<()> {
     let st = h.running().ok_or_else(|| {
         err("clan sync is not running here. try: clan sync run (in its own terminal)")
     })?;
+    if json {
+        println!("{st}");
+        return Ok(());
+    }
     let top = realpath_str(&h.git.top.to_string_lossy());
     let empty = Map::new();
     let seats = st.get("seats").and_then(Value::as_object).unwrap_or(&empty);
