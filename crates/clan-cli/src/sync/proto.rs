@@ -32,6 +32,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub type Term = u64;
+
+/// After GitHub refuses a push, the next try waits this long (seconds).
+pub const REFUSED_BACKOFF: f64 = 10.0;
 /// name -> public key, in the session's order.
 pub type Members = Vec<(String, String)>;
 
@@ -75,6 +78,7 @@ pub struct View {
     pub lease: Lease,
     pub members: Members,
     pub ctrs: BTreeMap<String, u64>,
+    pub incs: BTreeMap<String, String>,
     pub log_len: usize,
     pub log_tip: String,
     /// Earlier valid states this one descends from (newest first).
@@ -87,11 +91,13 @@ pub struct View {
 }
 
 /// A compare-and-swap of `refs/clan/state`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewState {
     pub lease: Lease,
     pub members: Members,
     pub ctrs: BTreeMap<String, u64>,
+    /// Which process of each member reported its counter (rule 8: duplicates).
+    pub incs: BTreeMap<String, String>,
     pub log_len: usize,
     pub log_tip: String,
 }
@@ -321,7 +327,15 @@ pub struct Core {
     /// A take compare-and-swap is in flight, sent at `cas_sent`.
     pub cas: bool,
     pub cas_sent: f64,
+    /// My restore counter when this process started.
+    pub ctr0: u64,
+    /// A counter report on G from another process of mine: (its nonce, value).
+    pub other_rec: Option<(String, u64)>,
+    /// GitHub refused my take: no new try before this (rule 10: no loop).
+    pub take_after: f64,
     pub commit: usize,
+    /// How the last commit came: "fast" (every member acked) or "slow" (a push).
+    pub how: &'static str,
     /// Members I have a live link to.
     pub linked: BTreeSet<String>,
     pub leader_hint: Option<String>,
@@ -354,6 +368,7 @@ impl Core {
         }
         let mut store = store;
         store.save(&d)?;
+        let ctr0 = d.ctr;
         let rids = log
             .iter()
             .enumerate()
@@ -376,7 +391,11 @@ impl Core {
             want_take: false,
             cas: false,
             cas_sent: 0.0,
+            take_after: 0.0,
+            ctr0,
+            other_rec: None,
             commit: 0,
+            how: "",
             linked: BTreeSet::new(),
             leader_hint: None,
             incs_seen: HashMap::new(),
@@ -534,7 +553,7 @@ impl Core {
             self.own = None;
             return;
         }
-        if !self.d.nonces.iter().any(|n| *n == l.nonce) {
+        if !self.d.nonces.contains(&l.nonce) {
             self.stop(format!(
                 "another clan sync process holds the lease as {} (process {}), not one of this clone's runs. Two copies of this clone (a copied folder, a restored backup) are running with one key",
                 self.me, l.nonce
@@ -571,6 +590,25 @@ impl Core {
     /// leading or acking. Equal: G has seen it, move on.
     fn restore_check(&mut self, v: &View) {
         let rec = v.ctrs.get(&self.me).copied().unwrap_or(0);
+        // GitHub holds a counter one of my earlier processes reported after
+        // this one started (a process writes its counter to disk before it
+        // reports it). Once could be a restore from a backup taken while that
+        // process ran; a second, higher report means it still runs: this
+        // folder was copied (rule 8: two processes never share a key).
+        if let Some(i) = v.incs.get(&self.me).filter(|i| **i != self.inc) {
+            if rec > self.ctr0 && self.d.nonces.iter().any(|n| n == i) {
+                match &self.other_rec {
+                    Some((oi, orec)) if oi == i && rec > *orec => {
+                        self.stopped = Some("duplicate".into());
+                        self.out.push(Out::Duplicate(format!(
+                            "another process runs with this member's key (it keeps reporting to the leader: counter {orec}, then {rec}): this folder was copied, or restored while the original runs"
+                        )));
+                        return;
+                    }
+                    _ => self.other_rec = Some((i.clone(), rec)),
+                }
+            }
+        }
         if self.d.ctr < rec {
             if !self.restored {
                 self.restored = true;
@@ -664,7 +702,7 @@ impl Core {
         let pos = |n: &str| names.iter().position(|x| x.as_str() == n).unwrap_or(0) as i64;
         let k = names.len().max(1) as i64;
         let d = match &v.lease.leader {
-            Some(l) if names.iter().any(|x| *x == l) => (pos(&self.me) - pos(l)).rem_euclid(k),
+            Some(l) if names.contains(&l) => (pos(&self.me) - pos(l)).rem_euclid(k),
             _ => pos(&self.me) + 1,
         };
         step * (d.max(1) - 1) as f64
@@ -698,6 +736,7 @@ impl Core {
     /// Ask for a fresh read if the lease looks takeable.
     pub fn maybe_acquire(&mut self, now: f64) {
         if self.lead.is_some()
+            || now < self.take_after
             || self.cas
             || self.want_take
             || self.d.attempt.is_some()
@@ -758,6 +797,8 @@ impl Core {
         self.cas_sent = now;
         let mut ctrs = v.ctrs.clone();
         ctrs.insert(self.me.clone(), self.d.ctr);
+        let mut incs = v.incs.clone();
+        incs.insert(self.me.clone(), self.inc.clone());
         self.out.push(Out::Cas {
             kind: CasKind::Take,
             exp: att.exp.clone(),
@@ -765,6 +806,7 @@ impl Core {
                 lease: att.lease(&self.me),
                 members: v.members.clone(),
                 ctrs,
+                incs,
                 log_len: att.base_len,
                 log_tip: att.base_tip.clone(),
             },
@@ -785,8 +827,19 @@ impl Core {
                 ctrs.insert(self.me.clone(), self.d.ctr);
                 self.become_leader(att, rev, v.members, ctrs, sent);
             }
-            CasResult::Stale | CasResult::Refused(_) => {
+            CasResult::Stale => {
                 // it did not land; whether an earlier try did, a read will tell
+                self.out.push(Out::Read);
+            }
+            CasResult::Refused(why) => {
+                // it did not land (GitHub said so): drop the attempt, keep the
+                // fence, and wait before the next try; at once would only loop
+                self.d.attempt = None;
+                self.save();
+                self.take_after = sent + REFUSED_BACKOFF;
+                self.out.push(Out::Alarm(format!(
+                    "GitHub refused the clan state push: {why}"
+                )));
                 self.out.push(Out::Read);
             }
             CasResult::Unknown(_) => {
@@ -1000,6 +1053,7 @@ impl Core {
         }
         if k > self.commit {
             self.commit = k;
+            self.how = "fast";
             self.out.push(Out::Committed(k));
             self.send_accepts(now, false);
         }
@@ -1054,6 +1108,92 @@ impl Core {
                 },
             ));
         }
+    }
+
+    /// For a push: which process of each member reported its counter.
+    fn incs_for(&self, members: &Members) -> BTreeMap<String, String> {
+        let mut incs = self
+            .view
+            .as_ref()
+            .map(|v| v.incs.clone())
+            .unwrap_or_default();
+        if let Some(l) = &self.lead {
+            for (k, i) in &l.incs {
+                incs.insert(k.clone(), i.clone());
+            }
+        }
+        incs.insert(self.me.clone(), self.inc.clone());
+        incs.retain(|k, _| members.iter().any(|m| m.0 == *k));
+        incs
+    }
+
+    /// The member list once every queued change is through.
+    pub fn latest_members(&self) -> Members {
+        match &self.lead {
+            Some(l) => l
+                .queue
+                .last()
+                .or(l.pend.as_ref())
+                .unwrap_or(&l.members)
+                .clone(),
+            None => self.members(),
+        }
+    }
+
+    /// An ACCEPT to `to` carried entries only up to `upto` (it was too big).
+    pub fn trimmed(&mut self, to: &str, upto: usize) {
+        if let Some(l) = self.lead.as_mut() {
+            l.sent_upto.insert(to.to_string(), upto);
+        }
+    }
+
+    /// On a clean stop: hand the lease back with a push of a released
+    /// state, so another member takes over at once. False if there is
+    /// nothing to release (not leading, or a push is still in flight).
+    pub fn release(&mut self, _now: f64) -> bool {
+        let Some(l) = self.lead.as_ref() else {
+            return false;
+        };
+        if l.inflight || l.checking {
+            return false;
+        }
+        let incs = {
+            let members = l.pend.as_ref().unwrap_or(&l.members);
+            self.incs_for(members)
+        };
+        let Some(l) = self.lead.as_mut() else {
+            return false;
+        };
+        let mut lease = l.lease.clone();
+        lease.released = true;
+        let members = l.pend.clone().unwrap_or_else(|| l.members.clone());
+        let mut ctrs = l.ctrs.clone();
+        if let Some(v) = &self.view {
+            for (k, c) in &v.ctrs {
+                let e = ctrs.entry(k.clone()).or_insert(0);
+                *e = (*e).max(*c);
+            }
+        }
+        ctrs.insert(self.me.clone(), self.d.ctr);
+        ctrs.retain(|k, _| members.iter().any(|m| m.0 == *k));
+        // the whole log: the push commits what is not committed yet (rule 4b)
+        let n = self.log.len() - 1;
+        let state = NewState {
+            lease,
+            members,
+            ctrs,
+            incs,
+            log_len: n,
+            log_tip: self.log[n].sha.clone(),
+        };
+        let exp = Some(l.g_rev.clone());
+        l.inflight = true;
+        self.out.push(Out::Cas {
+            kind: CasKind::Push,
+            exp,
+            state,
+        });
+        true
     }
 
     /// Queue a member list change (rule 6: only the leader, by a push).
@@ -1156,10 +1296,13 @@ impl Core {
         }
         ctrs.insert(me, self.d.ctr);
         ctrs.retain(|k, _| members.iter().any(|m| m.0 == *k));
+        let incs = self.incs_for(&members);
+        let l = self.lead.as_ref().expect("leading");
         let state = NewState {
             lease: l.lease.clone(),
             members,
             ctrs,
+            incs,
             log_len: last,
             log_tip: self.tip().to_string(),
         };
@@ -1217,6 +1360,7 @@ impl Core {
                 if state.log_len > self.commit {
                     // rule 4b: in a state G accepted under my lease
                     self.commit = state.log_len;
+                    self.how = "slow";
                     self.out.push(Out::Committed(state.log_len));
                     self.send_accepts(now, false);
                 }
@@ -1234,7 +1378,7 @@ impl Core {
                 }
                 l.refused = Some(why);
                 l.lag_alarm = false;
-                l.last_push = now + 10.0;
+                l.last_push = now + REFUSED_BACKOFF;
             }
             CasResult::Unknown(_) => {
                 l.unsure = true;
@@ -1323,7 +1467,7 @@ impl Core {
             }
             Msg::SyncReply { prev, ph, ents } => self.on_sync_reply(prev, &ph, ents),
             Msg::Dup { incs } => {
-                if incs.iter().any(|i| *i == self.inc) {
+                if incs.contains(&self.inc) {
                     self.stop(format!("{src} sees two processes running as {}: this clone was copied, or restored while the original runs", self.me));
                 }
             }
@@ -1635,6 +1779,7 @@ pub mod tests {
                     .map(|m| (m.to_string(), format!("k{m}")))
                     .collect(),
                 ctrs: BTreeMap::new(),
+                incs: BTreeMap::new(),
                 log_len: 0,
                 log_tip: "g0".into(),
             };
@@ -1693,6 +1838,7 @@ pub mod tests {
                 lease: s.st.lease.clone(),
                 members: s.st.members.clone(),
                 ctrs: s.st.ctrs.clone(),
+                incs: s.st.incs.clone(),
                 log_len: s.st.log_len,
                 log_tip: s.st.log_tip.clone(),
                 prior: s.prior.clone(),
@@ -1826,7 +1972,7 @@ pub mod tests {
 
     fn append(n: &mut Node, g: &mut G, rid: &str, now: f64) -> Ent {
         let t = n.c.term();
-        let e = g.entry(&n.c.tip().to_string(), t, rid);
+        let e = g.entry(n.c.tip(), t, rid);
         assert!(n.c.append(e.clone(), now));
         e
     }
@@ -2532,6 +2678,66 @@ pub mod tests {
         assert!(b2.c.d.ctr > 1, "moved past G's record");
     }
 
+    /// Rule 8: a folder copied while its daemon runs. The copy sees G
+    /// record ever higher counters from the original's process: it stops.
+    /// A restore from a backup sees one such record only, and syncs.
+    #[test]
+    fn rule8_a_copied_folder_sees_the_original_report_and_stops() {
+        let mut g = G::new(&["a", "b"]);
+        let mut a = node("a", "ia");
+        let mut b = node("b", "ib");
+        assert!(take(&mut a, &mut g, 0.0));
+        a.c.take_out();
+        see(&mut b, &g, 0.0);
+        // the copy: b's disk, as it is now, started as a second process
+        let mut copy = restart(&b, &g, "ib-copy");
+        let push = |a: &mut Node, g: &mut G, b: &mut Node, now: f64| {
+            let t = a.c.term();
+            let ctr = b.c.d.ctr;
+            a.c.on_msg(
+                "b",
+                Msg::Ack {
+                    term: t,
+                    n: 0,
+                    h: "g0".into(),
+                    inc: "ib".into(),
+                    ctr,
+                },
+                now,
+            );
+            let renew = a.c.cfg.renew;
+            a.c.lead.as_mut().unwrap().last_push = -1e9;
+            a.c.lead.as_mut().unwrap().lease_from = now - renew - 0.01; // renewal due
+            a.c.tick(now);
+            let outs = a.c.take_out();
+            let Some(Out::Cas { exp, state, .. }) =
+                outs.into_iter().find(|o| matches!(o, Out::Cas { .. }))
+            else {
+                panic!("no push")
+            };
+            let r = g.cas(&exp, &state);
+            a.c.on_push(r, &state, now, now);
+            see(b, g, now);
+        };
+        let mut stopped = false;
+        for k in 1..6 {
+            push(&mut a, &mut g, &mut b, k as f64);
+            see(&mut copy, &g, k as f64);
+            if copy
+                .c
+                .take_out()
+                .iter()
+                .any(|o| matches!(o, Out::Duplicate(_)))
+            {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "the copy must find out");
+        assert!(copy.c.stopped.is_some());
+        assert!(b.c.stopped.is_none(), "the original goes on");
+    }
+
     /// Rule 10: when GitHub falls too far behind, fast commits stop.
     #[test]
     fn rule10_lag_cap_and_refusal_stop_fast_commits() {
@@ -2558,6 +2764,7 @@ pub mod tests {
             lease: a.c.lead.as_ref().unwrap().lease.clone(),
             members: vec![],
             ctrs: BTreeMap::new(),
+            incs: BTreeMap::new(),
             log_len: 6,
             log_tip: String::new(),
         };
