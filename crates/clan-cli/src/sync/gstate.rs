@@ -60,6 +60,9 @@ pub struct StateObj {
     /// Which process of each member reported its counter.
     #[serde(default)]
     pub incs: BTreeMap<String, String>,
+    /// Re-founded (rule 11) from this earlier session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub log: LogRef,
     /// Makes every push a new commit (rule 1).
     pub seq: String,
@@ -117,6 +120,7 @@ impl StateObj {
             members: st.members.clone(),
             ctrs: st.ctrs.clone(),
             incs: st.incs.clone(),
+            from: base.from.clone(),
             log: LogRef {
                 n: st.log_len,
                 tip: st.log_tip.clone(),
@@ -234,6 +238,7 @@ mod tests {
             members: vec![("sai".into(), pub_hex(&sk))],
             ctrs: BTreeMap::new(),
             incs: BTreeMap::new(),
+            from: None,
             log: LogRef {
                 n: 3,
                 tip: "t".into(),

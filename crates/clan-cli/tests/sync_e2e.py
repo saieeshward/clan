@@ -238,6 +238,7 @@ class Team:
                 p.kill()
         if not KEEP:
             shutil.rmtree(self.d, ignore_errors=True)
+            shutil.rmtree(BASE_ENV['XDG_CONFIG_HOME'], ignore_errors=True)
         else:
             print('kept', self.d)
 
@@ -501,6 +502,45 @@ def main():
             msg = [l for l in t.log(gone).splitlines() if 'no longer a member' in l]
             return f'{gone} came back, saw it was removed and stopped ({msg[-1][:80] if msg else "?"}); never led; fast again: {m} ms'
         step('member removed while stopped comes back: cannot lead', removed_member)
+
+        def leave():
+            lead = t.leader()
+            other = [n for n in t.p if t.alive(n) and n != lead][0]
+            out = t.cli(other, 'leave', timeout=200)
+            assert 'left the session' in out, out
+            t.wait(f'{other} stopped', lambda: not t.alive(other), 30)
+            t.p.pop(other, None)
+            names = [m[0] for m in t.g_state()['members']]
+            assert other not in names, names
+            got, m, _ = t.submit(lead, 'after-leave.txt', 'l\n', 'after leave')
+            return f'{other} left through the leader; members now {names}; {lead} alone commits in {m} ms'
+        step('leave with the daemon running takes the member off the list', leave)
+
+        def refound():
+            # every member is gone for good; a human with write access starts again from GitHub's log
+            old = [m[0] for m in t.g_state()['members']][0]
+            for n in list(t.p):
+                if t.alive(n):
+                    t.stop(n)
+                t.p.pop(n, None)
+            n_before = (t.g_state() or {})['log']['n']
+            t.clone('z')
+            out = t.cli('z', 'refound', '--name', 'z', '--yes')
+            assert 'Re-founded' in out, out
+            t.write_peers()
+            t.start('z')
+            t.wait('z leads', lambda: (t.status('z') or {}).get('role') == 'L', 60)
+            got, m, _ = t.submit('z', 'refounded.txt', 'again\n', 'after refound')
+            assert t.read('z', 'fast-0.txt') == 'fast 0\n', 'the old log is kept'
+            # an old member that comes back finds out and stops, without touching the new session
+            t.start(old)
+            t.wait(f'{old} stops', lambda: not t.alive(old), 60)
+            t.p.pop(old, None)
+            assert 're-founded' in t.log(old), t.log(old)[-1500:]
+            t.wait('the new session goes on', lambda: (t.g_state() or {}).get('members') == [['z', t.pubkey('z')]], 10)
+            got, m2, _ = t.submit('z', 'refounded2.txt', 'again 2\n', 'after a came back')
+            return f'z re-founded from {n_before} entries, committed in {m} ms; old member {old} stopped on its own; z went on ({m2} ms)'
+        step('rule 11: re-found after every member is gone; an old member that returns stops', refound)
 
         def v03_refusals():
             d = tempfile.mkdtemp(prefix='clan-sync-v03-', dir=t.d)

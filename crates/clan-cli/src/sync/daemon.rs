@@ -747,6 +747,28 @@ impl Daemon {
         let rev = self.git.rev(L_STATE);
         let mut valid = false;
         if let Some(r) = &rev {
+            if let Some((obj, _)) = read_state(&self.git, r) {
+                if obj.id != self.sess.id
+                    && obj.from.as_deref() == Some(self.sess.id.as_str())
+                    && obj.signed_by_one_of(&obj.keys())
+                {
+                    // rule 11: a human re-founded the session from GitHub's log
+                    let who: Vec<&str> = obj.members.iter().map(|x| x.0.as_str()).collect();
+                    let why = format!(
+                        "this session was re-founded on GitHub (by {}): its log goes on there without this clone. Run clan sync leave --force, then ask for an invite",
+                        who.join(", ")
+                    );
+                    self.say(format!("ALARM: {why}"));
+                    self.dup = Some(why);
+                    self.stop = true;
+                    return View {
+                        rev,
+                        valid: false,
+                        fresh,
+                        ..Default::default()
+                    };
+                }
+            }
             match self.verify_chain(r) {
                 Ok(()) => valid = true,
                 Err(why) => self.once(

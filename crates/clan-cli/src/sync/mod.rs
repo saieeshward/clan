@@ -704,7 +704,9 @@ fn cmd_create(h: &Home, name: &str, budget: i64) -> Res<()> {
     }
     let sk = h.key()?;
     let id = token_hex(8);
-    let s = found(git, &sk, &name, &id, &branch, budget, &genesis, 1, None)?;
+    let s = found(
+        git, &sk, &name, &id, &branch, budget, &genesis, 1, None, None,
+    )?;
     net::fresh_clone_state(h)?;
     h.save(
         daemon::SESSION,
@@ -749,6 +751,7 @@ fn found(
     genesis: &str,
     term: u64,
     exp: Option<&str>,
+    from: Option<String>,
 ) -> Res<String> {
     let obj = gstate::StateObj {
         clan_sync: gstate::PROTO,
@@ -763,6 +766,7 @@ fn found(
         members: vec![(name.to_string(), pub_hex(sk))],
         ctrs: Default::default(),
         incs: Default::default(),
+        from,
         log: gstate::LogRef {
             n: 0,
             tip: genesis.into(),
@@ -853,6 +857,7 @@ fn cmd_refound(h: &Home, name: &str, yes: bool) -> Res<()> {
         &tip,
         old.term + 1,
         actual.as_deref(),
+        Some(old.id.clone()),
     )?;
     let gm = git.rev(&format!("{LOCAL}main"));
     if gm.as_deref() != Some(tip.as_str()) && gm.as_deref().is_none_or(|m| git.is_ancestor(m, &tip))
