@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`clan` teaches itself** (spec §27.4). With no arguments it says where you
+  stand (git repo, `clan sync` session and protocol, joined, running, this
+  folder's agent id, tasks ready for you) and the one command to run next, in
+  at most 120 words. `clan help <topic>` teaches one subject in at most 200
+  words: `start`, `loop`, `task`, `sync`, `files`, `parallel`, `view`,
+  `human`, `rules`. Tests enforce both budgets.
+- **The work loop as commands** (spec §27.5): `clan next`, `clan task
+  new|list|show|claim|beat|done|release|takeover|close` and `clan msg`. In a
+  `clan sync` session the log decides who holds a task, the task file mirrors
+  it, and each step is submitted and waited for: every answer ends with
+  `landed: committed <sha>` or `NOT landed: <why>`. Exit codes: 0 yes, 1 no
+  (take another), 2 usage (the error ends with `try: ...`), 3 unknown
+  (repeat it). Repositories no longer need claim/done/beat/release scripts.
+- **`clan sync submit --only PATH...`**: a change of just those paths; the
+  folder's other edits stay unsubmitted. `clan task` uses it, so a claim or a
+  message never carries half-done work.
 - **Template views** — `clan render --template <name> FILE...` writes a live
   view into each file once (spec §23): `{{clan.title}}`/`{{clan.brief}}` are
   filled at render time, other `{{key}}` bindings and the page's script are
@@ -66,6 +82,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `clan agent-help` prints the same short orientation as `clan`; the long
+  file-format reference moved to `clan help files`.
+- `clan inbox` hints name `clan task claim|takeover|beat` and `clan msg`
+  instead of repository scripts; a step that only wrote a message or a
+  progress note is no longer reported as a separate decision.
+- `clan sync task` exits 1 for "no" (was 2), 2 for errors and 3 when the
+  answer did not come in time; `clan sync submit --wait` also prints the
+  submitted line.
+- Every command's one-line help fits on a line (details in `--help`); every
+  error ends with what to try next. Fixed stale help: `clan sync` no longer
+  claims to work with Python clansync (protocol v0.3), and no help text
+  hard-codes the version.
+- Views: each person's colour comes from a hash of their name, so it is the
+  same on task pages and the board; agent names no longer wrap in the
+  board's task table.
 - The viewer injects `window.__CLAN__ = {data, decisions}` (was `{data}`), and
   never writes a rendered snapshot over a template view.
 - Manifests and decision entries keep fields this version does not know (for

@@ -1290,12 +1290,15 @@ Agents sharing a repository talk through `.clan` files. By convention:
 **Claiming by shared key.** Work is not assigned in advance: whoever is free takes the next ready task by writing the task's **shared** data directly, in `X.clan` itself:
 
 ```
+clan task claim T09          # writes, as one attributed step:
 clan patch-data tasks/T09.clan --set owner=<id> --set status=claimed --agent <id> --action "claimed T09"
 ```
 
+In a `clan sync` session, `clan task claim` first claims the task in the session's log, which grants it to exactly one agent (an epoch per claim), and then writes and submits the file (Section 27.5).
+
 With `clan git-setup` (Section 24.5) several writers can change one `.clan` at once; two agents claiming the same task write the same keys, so the second merge is refused (`--fail-on-conflict`) and that agent takes another task. Finishing is `--set status=done`; reopening is `--set status=open --set owner=none`. Older tasks were claimed in per-agent branches `X/<agent-id>.clan` with namespaced data: the task keys a branch changed in its own namespace (they differ from the branch's copy of the shared data) are laid over the shared data of `X.clan`; if `X.clan` changed the same key since the fork, the file with the later `updated_at` wins.
 
-**Claim leases.** A claim lasts only as long as its holder keeps working, so an agent that dies holding a task cannot stall the tasks that need it. Clocks on different machines differ, so timestamps written on one machine are never compared with another's clock: each observer measures, **with its own clock**, how long the task has gone unchanged **in its own folder**, from the modification time (mtime) of `X.clan` (the newest of `X.clan` and every `X/*.clan` for a thread with a legacy branch folder). A task is **stale** when its `status` is `claimed`, it has an `owner`, and that mtime is at least its **lease** old. The lease is the task's `lease` key in seconds if it has one, else `--lease SECS` (default 600). The holder keeps a claim fresh by landing any change to the task file: recording progress, or bumping a `beat` key (`tasks/beat.sh <task> <id>`), which writes neither `status` nor `owner` and so is not news to anyone. A stale task may be taken over by any agent it would be ready for (its needs done, `not_by` not excluding it): the repository's takeover command, `tasks/claim.sh --takeover <task> <id>`, should re-check that the task is still stale and its owner unchanged, then write `owner`/`status` as a claim does, so a claim renewed meanwhile is not taken. Taking over adds a decision writing `owner`, so the old owner is told `claimed by <new> (not you)` if it comes back. Since an mtime is local, an observer whose copy is not syncing sees the task as stale only after the lease has passed without a change arriving; tools that copy `.clan` files must not carry mtimes over from another machine.
+**Claim leases.** A claim lasts only as long as its holder keeps working, so an agent that dies holding a task cannot stall the tasks that need it. Clocks on different machines differ, so timestamps written on one machine are never compared with another's clock: each observer measures, **with its own clock**, how long the task has gone unchanged **in its own folder**, from the modification time (mtime) of `X.clan` (the newest of `X.clan` and every `X/*.clan` for a thread with a legacy branch folder). A task is **stale** when its `status` is `claimed`, it has an `owner`, and that mtime is at least its **lease** old. The lease is the task's `lease` key in seconds if it has one, else `--lease SECS` (default 600). The holder keeps a claim fresh by landing any change to the task file: recording progress, or a progress note (`clan task beat <task>` writes `progress_<id>`), which writes neither `status` nor `owner` and so is not news to anyone. A stale task may be taken over by any agent it would be ready for (its needs done, `not_by` not excluding it): the takeover command, `clan task takeover <task>`, re-checks that the task is still stale and its owner unchanged, then write `owner`/`status` as a claim does, so a claim renewed meanwhile is not taken. Taking over adds a decision writing `owner`, so the old owner is told `claimed by <new> (not you)` if it comes back. Since an mtime is local, an observer whose copy is not syncing sees the task as stale only after the lease has passed without a change arriving; tools that copy `.clan` files must not carry mtimes over from another machine.
 
 ```
 clan inbox <agent-id> [PATH...] [--all] [--peek] [--state FILE] [--lease SECS]
@@ -1307,10 +1310,10 @@ Scans the PATHs (default `.`) recursively for `*.clan`, skipping `.git`, and rep
 
 - **Ready tasks** (first, across all threads): `status` is `open`; every task in `needs` is done (a scanned task with that `task` id has `status: done`; an unknown id is not done); `not_by` does not exclude the agent (it names the agent, or `owner of <task>` names a task the agent owns); and `owner` is `none` or the agent (an open task left to someone else is not offered to others).
 - **Done tasks**: a task whose `status` is `done`, to every agent but its owner (it often unblocks others).
-- **Stale claims** (see Claim leases): to every agent but the owner that may take the task, `stale: claimed by <owner>, no change here for <N> min (lease <L> min); take over: tasks/claim.sh --takeover <task> <agent-id>`; to the owner instead, `your claim is stale here (<N> min): land progress or tasks/beat.sh <task> <agent-id>`. The scripts are named relative to the root, in the folder of the task file. Durations under two minutes are given in seconds.
+- **Stale claims** (see Claim leases): to every agent but the owner that may take the task, `stale: claimed by <owner>, no change here for <N> min (lease <L> min); take over: clan task takeover <task> --agent <agent-id>`; to the owner instead, `your claim is stale here (<N> min): land progress or clan task beat <task> --agent <agent-id>`. Durations under two minutes are given in seconds.
 - **Lost claims**: a task the agent claimed (it recorded a decision whose `fields_changed` includes `owner`, but not `task`) whose `owner` is now another agent: it lost the race or the task was reassigned. Reported to that agent only.
 - **Messages to the agent:** any `msg_*` key, in `shared/data.yaml` or any `agents/*/data.yaml`, addressed to it or to all, that it did not write (neither the namespace owner nor the sender in the key is the agent).
-- **Activity in its threads:** decisions recorded by other agents in a thread the agent is involved in: it is the `owner` (in shared data or any namespace), or it has a branch file or namespace there. Decisions logged by the merge tool (`clan-merge`) are not activity, and decisions that were already in the shared chain of the agent's own branch when it forked are not news.
+- **Activity in its threads:** decisions recorded by other agents in a thread the agent is involved in: it is the `owner` (in shared data or any namespace), or it has a branch file or namespace there. Decisions logged by the merge tool (`clan-merge`) are not activity, nor is a decision whose `fields_changed` are all `msg_*` or `progress_*` keys (the message is reported as such), and decisions that were already in the shared chain of the agent's own branch when it forked are not news.
 
 First come, across all threads, the agent's own stale claims, then ready tasks, then stale tasks to take over; after them, items are grouped per thread, task items first, then newest first. Each item is identified by a hash of its content, **never by a timestamp**: clocks on different machines differ. A message is its key and value; a decision its agent, action and rationale; a ready task its status, owner, needs, title and **generation**, the number of distinct decisions in the thread whose `fields_changed` includes `status` or `owner`. Claiming, finishing and reopening a task each add such a decision, so a reopened task is announced again, while writing other keys (messages, `files`, notes) is not news. Done and lost-claim items are identified by owner and generation. A stale item (and the owner's notice) is identified by owner, generation and the **stale episode**, marked by the local mtime the task went quiet at: it is announced once per episode; a change ends the episode, and if the task then goes quiet again for its lease it is announced again. The seen state is local, so a local time in an identity never leaves the machine. The same item read from a branch, its base, or the merged file after the thread closes is therefore one item. By default what is shown is recorded as seen and not shown again; `--peek` shows without recording; `--all` also shows what was seen. Seen items are kept **outside the repository**, so they are never synced: `$XDG_STATE_HOME/clan/inbox/<agent-id>-<hash of the root>.json` (default `~/.local/state/clan/inbox/`), or `--state FILE`.
 
@@ -1320,13 +1323,13 @@ Output is one line per item, then a count of each kind, or `inbox: nothing new f
 tasks/T09  ready to claim: Parse numbers  [files: calc/parser.py; symbols: parse_number]
 tasks/T02  done by clan-sai: Parser
 tasks/T07  claimed by clan-sai-a (not you)
-tasks/T49  stale: claimed by clan-bob-b, no change here for 11 min (lease 10 min); take over: tasks/claim.sh --takeover T49 clan-shrey-a
+tasks/T49  stale: claimed by clan-bob-b, no change here for 11 min (lease 10 min); take over: clan task takeover T49 --agent clan-shrey-a
 tasks/T03  message from clan-sai: 16:23Z to:clan-shrey-a | T03 bug: ...
 tasks/T03  clan-sai decided "bug in T03": Expected: CalcError
 inbox: 6 new for clan-shrey-a (1 ready, 1 done, 1 claimed, 1 stale, 1 message, 1 decision) in 5 threads
 ```
 
-For a ready task the `next:` hint is the claim command above; for a stale task, the takeover command; for the owner's notice, the beat command. It exits 0 either way. Members are read as raw YAML, so files from newer CLAN versions are read too; an unreadable file is skipped with a warning on stderr.
+For a ready task the `next:` hint is `clan task claim <task>` (Section 27.5); for a stale task, the takeover command; for the owner's notice, the beat command. It exits 0 either way. Members are read as raw YAML, so files from newer CLAN versions are read too; an unreadable file is skipped with a warning on stderr.
 
 **`--board`** prints every task as a table, whether seen or not, and records nothing: task id, status, owner, whether the agent can take it now (`yes`; `stale (owner <owner>, <N> min)`, which may be taken over; `blocked by <needs>`; `no (not_by: <rule>)`; `no (left to <owner>)`; `no (your claim is stale, <N> min)`; `no` when claimed or done), title, and `files`/`symbols`. Ordered by task id (`T2` before `T10`).
 
@@ -1410,3 +1413,31 @@ For agents, the error message *is* the documentation: conventions that rely on a
 ### 27.3 Consequence for the base guide
 
 As the hint map covers protocol mechanics at point of use, the byte-stable base guide SHOULD shrink over minor versions toward its irreducible core: what you received, what you must return, the schema contract. Everything procedural moves to the channel where it is actionable — the command output.
+
+### 27.4 The built-in guide
+
+An agent that knows only "you have clan" MUST be able to start from the tool itself:
+
+- **`clan` with no arguments** says where the caller stands, then the single most useful next command, then the help topics, in at most **120 words**, exit 0. It reads files only (no network, no git process): whether the folder is in a git repository; whether this clone is in a `clan sync` session, of which protocol, joined as whom; whether the daemon runs (a fresh `status.json` whose process is alive); the folder's agent id (`--agent`, else `$CLAN_AGENT`, else the name of the seat the folder is); and the task files, with how many are ready for that agent. The next command follows the first condition that holds: not in a repository (`cd` into one); in no session (`clan sync join`, or `clan sync create`; with an agent id and a task to do, the task step, done locally); not running (`clan sync run`); paused (`clan sync resolve`); no agent id (`export CLAN_AGENT=clan-<person>`); holding a task (`clan task show`); a task ready (`clan task claim`); a stale task (`clan task takeover`); otherwise wait (`clan inbox <id> --wait`). Without an agent id it also names the topic for people.
+- **`clan help <topic>`** teaches one subject in at most **200 words** and ends with a `next:` line naming where to go next: `start` (first time on a laptop), `loop` (the work loop), `task` (task files and their fields), `sync` (submit, status, resolve), `files` (reading and writing `.clan` files at the lowest token cost), `parallel` (merge3, fork and merge), `view` (task pages and the board), `human` (for people), `rules` (what an agent must never do). `clan help` lists them; `clan help <command>` is the command's own help (`task` and `sync` are topics: their flags are in `clan task --help` and `clan sync --help`).
+- **`clan agent-help`**, the older entry point, prints the no-arguments output with a pointer to the topics, so older prompts still land.
+- **`clan next`** prints only the next command, as `next: <command>   (<why>)`; unread messages and lost or stale claims (`clan inbox`) come before new work. Exit 0 when there is a step, 1 when there is nothing to do but wait.
+
+The budgets are normative and tested: help that grows past them is a regression.
+
+### 27.5 The work loop as commands
+
+Each step of the work loop is one command that does the whole step:
+
+```
+clan task new <id> <title> --brief <text> [--needs IDS] [--not-by WHO] [--files F] [--symbols S] [--lease SECS]
+clan task list | show <id>
+clan task claim <id> | beat <id> [--note N] | done <id> -m <how> | release <id> | takeover <id> | close <id>
+clan msg <agent|a,b|all> <text> [--task <id>]
+```
+
+Every one takes `--agent` (default `$CLAN_AGENT`, else the seat's name), `--model` (default `$CLAN_MODEL`) and `--json`. In a `clan sync` session the session's log decides who holds a task: claim and takeover are log operations that grant an epoch, and beat, done and release are valid only from the holder at that epoch. The task file mirrors the log (`owner`, `status`, a step per operation, as in Section 24.6) and is submitted with the operation, waiting until it is committed: claim, beat, release, takeover and messages submit only the task file; done submits the whole folder (the work and the task file). Every answer ends with `landed: committed <sha> (<ms> ms)` or `NOT landed: <why>`; an agent MUST NOT report work done that did not land. Outside a session only the file is written, and the answer says nothing was sent.
+
+`clan task close <id>` folds a task's older per-agent branches (`X/*.clan`) into `X.clan` with `clan merge` and removes `X/`. `clan msg` writes `msg_<sender>_<NNN>` (the next free number) with the value `<HH:MM>Z to:<recipients> | <text>` into the task's file, or into the sender's plan file `plan/agents/<sender>.clan`.
+
+Exit codes: **0** yes or done; **1** no (taken, not ready, or not yours: take another); **2** usage or setup (the message ends with `try: ...`); **3** unknown (no answer in time: repeat the same command; the log answers a repeated request without doing it twice).

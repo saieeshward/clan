@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/saieeshward/clan/main/install.sh | 
 cargo install --path crates/clan-cli
 ```
 
-Then run `clan agent-help` — a compact (<200 token) agent-oriented reference. Every command also emits a `next:` hint telling you the correct next step. Prefer `clan agent-help` over `clan --help`.
+Then run `clan` with no arguments: it says where you stand and the one command to run next (under 120 words). `clan help <topic>` teaches one subject in under 200 words (`files` covers everything below). Every command also emits a `next:` hint telling you the correct next step. `clan agent-help`, from older prompts, now prints the same.
 
 ## Create a file and work with it (happy path)
 

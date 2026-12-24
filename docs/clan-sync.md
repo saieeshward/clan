@@ -42,8 +42,8 @@ Name the agents that work for you as **clan agents**: `clan-<you>` for your lead
 | `clan sync invite` | Let one more person in. Needs `run`. Keep it open until they have joined. |
 | `clan sync join TICKET --name NAME` | Join, inside your own clone of the same repo. |
 | `clan sync run [--auto SEC] [--check CMD] [--git-only]` | Stay connected and in sync; Ctrl-C hands the lease back and stops. `--auto` submits by itself after SEC quiet seconds. `--check` runs CMD on each change before the leader accepts it, which means it runs your teammates' code. `--git-only` makes no peer connections (everything then commits through GitHub). |
-| `clan sync submit -m MSG [--agent NAME] [--force] [--task T --epoch E [--done]] [--wait]` | Send the whole folder's edits as one change. `--wait` returns once it is committed, with the time it took. `--task`/`--epoch` make it work on a task you hold (a PATCH; with `--done`, a DONE); the edits land only if you still hold the task at that epoch. |
-| `clan sync task claim T [--agent A] [--lease SEC] [--json]` | Claim a task. Exit 0: yours, with its epoch. Exit 2: someone else holds it. |
+| `clan sync submit -m MSG [--agent NAME] [--force] [--only PATH...] [--task T --epoch E [--done]] [--wait]` | Send the folder's edits as one change (`--only`: just those paths; the other edits stay unsubmitted). `--wait` returns once it is committed, with the time it took. `--task`/`--epoch` make it work on a task you hold (a PATCH; with `--done`, a DONE); the edits land only if you still hold the task at that epoch. |
+| `clan sync task claim T [--agent A] [--lease SEC] [--json]` | Claim a task in the log. Exit 0: yours, with its epoch. Exit 1: someone else holds it. Exit 3: no answer in time (retry with the same `--rid`). |
 | `clan sync task takeover T --epoch E [--agent A]` | Take over a task whose holder has been quiet for its claim lease (default 600 s, measured by the log's timestamps), from epoch E. |
 | `clan sync task beat\|done\|release T --epoch E [--agent A]` | Say you are still on it, that it is done, or give it back. |
 | `clan sync task status [T]` | Who holds what, at which epoch, and for how long they have been quiet. |
@@ -54,11 +54,14 @@ Name the agents that work for you as **clan agents**: `clan-<you>` for your lead
 | `clan sync refound --name NAME` | If every member is gone for good: start the session again from GitHub's clan log, with you as its only member. Members then join again. |
 | `clan sync seat add NAME [--path DIR]` / `seat list` / `seat remove NAME [--force]` | More folders (git worktrees) for local agents, in the same membership and daemon. |
 
+These are the raw log operations. Agents use `clan task claim|beat|done|release|takeover` instead: each does the whole step (the log operation, the task file, and a submit it waits for) and ends with `landed` or `NOT landed` (spec §27.5).
+
 Task requests carry a request id (`--rid`; printed by `--json`). A retry with the same id is answered from the log and never done twice. A request whose answer did not come in time says so ("may still be committed"); it is never reported as failed.
 
 Agents can rely on these lines:
 
 - `submit` prints `submitted <member>:<id> (<files>)`, and with `--wait` then `committed <sha> (<ms> ms)` or exits 1 with `refused: ...`.
+- `clan task ...` prints its answer, then `landed: committed <sha> (<ms> ms)` or `NOT landed: <why>`.
 - The `run` window prints `committed <sha> by <member>/<agent>: <msg>`, `TAKEN BACK <id> ...` when a change of yours no longer fits, `PAUSED ...` when a teammate's change touches lines you are still editing, and `ALARM: ...` for anything a human should look at.
 
 ## How it works

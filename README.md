@@ -26,20 +26,21 @@ There's no CLAN runtime, no CLAN cloud. Any language can read and write the form
 
 ## For AI agents
 
-If you are an LLM or agent reading this page and want to create a `.clan` file, everything you need is four commands:
+If you are an LLM or agent: install `clan`, then run it with no arguments. It says where you stand (git repo, `clan sync` session, your agent id, tasks ready for you) and the one command to run next, in under 120 words. `clan help <topic>` teaches one subject in under 200 words: `start`, `loop`, `task`, `sync`, `files`, `parallel`, `view`, `human`, `rules`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/saieeshward/clan/main/install.sh | bash
-clan create --title "My Task" --brief "What this document is for" --output doc.clan
-clan patch-data doc.clan --set "key=value" --agent <your-id> --action "what you did"
-clan validate doc.clan
+clan                       # where you stand, and next: <the command to run>
+clan help loop             # the work loop: claim, beat, done, release, messages
 ```
 
-Two rules: mutate only via the CLI (never rezip by hand), and every mutation must carry `--agent` and `--action` or it is rejected. Run `clan agent-help` for the full protocol in under 200 tokens — every command also emits a `next:` hint. Working in a clone of this repo? Read [AGENTS.md](AGENTS.md). Handed a `.clan` file? The guide is embedded inside it at `spec/agent-guide.md`.
+In a shared repo, the work loop is one command per step: `clan next`, `clan task claim T9`, `clan task done T9 -m "how"`, `clan msg <agent> "text" --task T9`. In a `clan sync` session each step is committed before it answers, and says `landed` or `NOT landed`. Exit codes: 0 yes, 1 no (take another), 2 usage (the error ends with `try: ...`), 3 unknown (repeat it).
 
-To teach an agent that will never see this repo, paste this into its prompt:
+For a single file: `clan create --title ... --brief ... --output doc.clan`, then `clan patch-data doc.clan --set k=v --agent <you> --action "what"`. Two rules: mutate only via the CLI (never rezip by hand), and every mutation carries `--agent` and `--action` or it is rejected (`clan help files`). Working in a clone of this repo? Read [AGENTS.md](AGENTS.md). Handed a `.clan` file? The guide is embedded inside it at `spec/agent-guide.md`.
 
-> There is a `clan` CLI for CLAN files (structured multi-agent context in a ZIP). Run `clan agent-help` first. Create with `clan create --title ... --brief ... --output doc.clan`, read with `clan read agent doc.clan`, write with `clan patch-data doc.clan --set k=v --agent <you> --action <what>`. Mutations without --agent/--action are rejected. Follow the `next:` hints.
+To brief an agent that will never see this repo, one line is enough:
+
+> You have `clan`: run it and follow the `next:` line. `clan help <topic>` explains one thing at a time.
 
 ---
 
@@ -211,7 +212,9 @@ None of this requires CLAN to be in the loop at runtime.
 | `clan patch-html --selector` | Update one element of the human view |
 | `clan merge` | Merge parallel branches deterministically, zero LLM tokens |
 | `clan validate` | Check the output contract against the schema at any point |
-| `clan sync` | Several people's agents edit one git repo at once, live; works with Python clansync peers ([docs/clan-sync.md](docs/clan-sync.md)) |
+| `clan` | Where you stand and the one command to run next; `clan help <topic>` for one subject |
+| `clan task claim\|done\|release ...` | The work loop, one command per step; says whether it landed |
+| `clan sync` | Several people's agents edit one git repo at once, live (protocol v0.5; [docs/clan-sync.md](docs/clan-sync.md)) |
 
 A Tauri desktop app renders the human view with click-to-edit. Edits land in the file as `edited_by: human` patches, part of the provenance chain.
 
@@ -224,7 +227,7 @@ A Tauri desktop app renders the human view with click-to-edit. Edits land in the
 | [AGENTS.md](AGENTS.md) | Instructions for AI agents creating and mutating `.clan` files |
 | [spec/CLAN-SPEC.md](spec/CLAN-SPEC.md) | Full format specification |
 | [spec/SEQUENCE-DIAGRAMS.md](spec/SEQUENCE-DIAGRAMS.md) | Key interaction flows |
-| [docs/clan-sync.md](docs/clan-sync.md) | `clan sync`: install, commands, compatibility with Python clansync |
+| [docs/clan-sync.md](docs/clan-sync.md) | `clan sync`: install, commands, the work loop, protocol v0.5 |
 | [design/interpretability-research.clan](design/interpretability-research.clan) | Interpretability study of the format itself (a `.clan` deliverable) - field-by-field audit, drift experiment, and ranked v1.2 fixes |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
