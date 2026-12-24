@@ -88,19 +88,25 @@ pub fn probe(common: &Path, top: &Path) -> Probe {
         .and_then(|s| s.get("me").and_then(Value::as_str).map(String::from));
     let running = running_at(&dir);
     let top = canon(top);
-    let seats = running
-        .as_ref()
-        .and_then(|s| s.get("seats").cloned())
-        .or_else(|| load(&dir, "state.json").and_then(|s| s.get("seats").cloned()))
-        .unwrap_or(Value::Null);
-    let seat = seats.as_object().and_then(|m| {
-        m.iter()
-            .find(|(_, x)| {
-                x.get("path")
-                    .and_then(Value::as_str)
-                    .is_some_and(|p| canon(Path::new(p)) == top)
-            })
-            .map(|(n, _)| n.clone())
+    // The running daemon's view, else the saved state (a seat added a moment
+    // ago may not be in status.json yet).
+    let in_seats = |seats: Option<&Value>| {
+        seats.and_then(Value::as_object).and_then(|m| {
+            m.iter()
+                .find(|(_, x)| {
+                    x.get("path")
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| canon(Path::new(p)) == top)
+                })
+                .map(|(n, _)| n.clone())
+        })
+    };
+    let seat = in_seats(running.as_ref().and_then(|s| s.get("seats"))).or_else(|| {
+        in_seats(
+            load(&dir, "state.json")
+                .as_ref()
+                .and_then(|s| s.get("seats")),
+        )
     });
     Probe {
         v03: dir.join("session.json").exists(),
