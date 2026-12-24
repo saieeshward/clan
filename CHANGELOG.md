@@ -82,6 +82,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A task file never claims more than the clan log** (found by a cold-start
+  trial, where `clan task done` hit a conflict, printed "done" before "NOT
+  landed", and a later plain submit carried the rewritten file to main while
+  the log still said the agent held the task). The leader now refuses any
+  change that makes a task file's `status` or `owner` differ from the log;
+  `done` puts the file back when it does not land; claim, takeover and
+  release change the log before the file. In a session, `clan task
+  list|show`, `clan next`, `clan` and `clan board` read status and owner
+  from the log (the daemon writes it into `status.json`).
+- **`clan task done` sends only the task's work**: the task file, its
+  `files:` (and new files under a declared folder), and `--also PATH`; with
+  no `files:`, every edit. Other edits are listed with the `clan sync submit
+  --only ...` command that sends them.
+- **Honest answers**: a step that did not land starts with `NOT done: not
+  landed (<why>)` (or `NOT kept alive`, `NOT released`), then `try: ...`, and
+  exits 1 (no; a paused folder is a no) or 3 (unknown), never 0. A claim,
+  takeover or release whose log step landed but whose file update did not
+  says so and exits 0.
+- **Generated files**: a whole-folder `clan sync submit` no longer starts
+  tracking `__pycache__/`, `*.pyc`, `node_modules/`, `target/`, `.DS_Store`
+  and the like, nor new binary files; it lists them as not sent (`--only`
+  sends one on purpose). A clash only on generated files takes the team's
+  copy instead of pausing. Submits refuse unresolved conflict markers.
+- **`clan sync resolve`** no longer claims to write conflict markers into
+  binary files: it says the folder keeps your version and `--theirs PATH`
+  takes the team's.
+- `clan sync task status --json`.
 - `clan agent-help` prints the same short orientation as `clan`; the long
   file-format reference moved to `clan help files`.
 - `clan inbox` hints name `clan task claim|takeover|beat` and `clan msg`
