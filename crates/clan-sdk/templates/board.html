@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<!-- CLAN template "board". Written by `clan board`: one page over every task file in a folder.
+     The board data is in shared/data.yaml and reaches the script as window.__CLAN__.data.
+     It is a snapshot: re-run `clan board` to refresh it. A repository can replace this file
+     with .clan/templates/board.html. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{clan.title}}</title>
+<style>
+  :root { --bg:#0f1117; --card:#161a24; --line:#262b38; --text:#e6e8ef; --muted:#8b91a3;
+          --open:#8b91a3; --claimed:#60a5fa; --done:#34d399; --warn:#fbbf24; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f6f7f9; --card:#fff; --line:#e4e6eb; --text:#1b1e26; --muted:#6b7180; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 ui-sans-serif, system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 48px; }
+
+  header { display:flex; align-items:flex-start; gap:16px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:22px; font-weight:650; flex:1; }
+  .brief { color:var(--muted); margin:8px 0 24px; }
+  .counts { display:flex; gap:8px; flex-wrap:wrap; }
+  .status { padding:4px 12px; border-radius:999px; font-size:13px; font-weight:600; white-space:nowrap;
+            border:1px solid currentColor; color:var(--open); }
+  .status.claimed { color:var(--claimed); } .status.done { color:var(--done); } .status.warn { color:var(--warn); }
+  .status.small { padding:1px 9px; font-size:12px; }
+
+  .people { display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:1px;
+            background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .person { background:var(--card); padding:12px 14px; }
+  .person .agents { color:var(--muted); font-size:12px; margin-top:2px; overflow-wrap:anywhere; }
+  .person .nums { font-size:14px; margin-top:6px; color:var(--muted); }
+  .person .nums strong { color:var(--text); font-weight:600; }
+  .who { display:inline-flex; align-items:center; gap:6px; font-weight:600; }
+  .who i { width:9px; height:9px; border-radius:50%; display:inline-block; }
+  .none { color:var(--muted); }
+
+  h2 { font-size:13px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; margin:28px 0 12px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th { text-align:left; font-size:12px; font-weight:500; color:var(--muted); padding:6px 10px 6px 0; border-bottom:1px solid var(--line); }
+  td { padding:9px 10px 9px 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.id { color:var(--muted); font:13px ui-monospace, SFMono-Regular, Menlo, monospace; white-space:nowrap; }
+  td.num { white-space:nowrap; font-variant-numeric: tabular-nums; }
+  .flag { color:var(--warn); font-size:12px; margin-left:6px; white-space:nowrap; }
+
+  ol { list-style:none; margin:0; padding:0; }
+  li { display:grid; grid-template-columns: 74px 18px 1fr; gap:0 10px; }
+  .time { color:var(--muted); font:13px ui-monospace, monospace; padding-top:2px; text-align:right; }
+  .rail { position:relative; }
+  .rail::before { content:""; position:absolute; left:8px; top:0; bottom:0; width:2px; background:var(--line); }
+  li:last-child .rail::before { bottom:auto; height:10px; }
+  .dot { position:absolute; left:3px; top:6px; width:12px; height:12px; border-radius:50%; background:var(--warn);
+         box-shadow:0 0 0 3px var(--bg); }
+  .event { padding-bottom:14px; }
+  .foot { color:var(--muted); font-size:13px; margin-top:28px; }
+  code { font:13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>{{clan.title}}</h1>
+    <div class="counts" id="counts"></div>
+  </header>
+  <p class="brief" id="brief">{{clan.brief}}</p>
+
+  <h2>Who did what</h2>
+  <div class="people" id="people"><div class="person none">Open this file in the CLAN viewer to see the board.</div></div>
+
+  <div id="trouble-section" hidden>
+    <h2>Needs a look</h2>
+    <ol id="trouble"></ol>
+  </div>
+
+  <h2>Tasks</h2>
+  <table>
+    <thead><tr><th colspan="2">Task</th><th>Status</th><th>Owner</th><th>Built by</th><th>Done by</th>
+      <th>Waited</th><th>Work took</th><th>Steps</th></tr></thead>
+    <tbody id="tasks"></tbody>
+  </table>
+  <p class="foot" id="foot"></p>
+</main>
+
+<script>
+(function () {
+  var B = (window.__CLAN__ || {}).data || {};
+  if (!B.tasks) return;
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { var e = document.createElement('span'); e.textContent = s == null ? '' : String(s); return e.innerHTML; };
+
+  // One colour per person, in the order of the people list (sorted by name), so every run agrees.
+  // Clan agents are clan-<person> (lead) and clan-<person>-<letter> (workers); the person acting
+  // directly is plain <person>. Older ids (claude-shrey, shrey-a) map to the same person.
+  var palette = ['#a78bfa', '#f472b6', '#38bdf8', '#fb923c', '#4ade80', '#facc15'], people = {};
+  (B.people || []).forEach(function (p, i) { people[p.person] = palette[i % palette.length]; });
+  function person(agent) { return agent.replace(/^(clan|claude)-/, '').replace(/-[a-z0-9]$/, ''); }
+  function colour(agent) { return people[person(agent)] || 'var(--muted)'; }
+  function who(agent) {
+    if (!agent || agent === 'none') return '<span class="none">nobody</span>';
+    return '<span class="who" style="color:' + colour(agent) + '">' + esc(agent) + '</span>';
+  }
+  function dot(p) { return '<span class="who"><i style="background:' + people[p] + '"></i>' + esc(p) + '</span>'; }
+
+  function clock(ts) { var d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }); }
+  function span(s) { if (s == null) return '<span class="none">–</span>'; var m = Math.round(s / 60);
+    return s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+  var label = { open: 'Open', claimed: 'In progress', done: 'Done' };
+
+  var c = B.counts || {}, trouble = [];
+  B.tasks.forEach(function (t) { (t.trouble || []).forEach(function (x) { trouble.push({ t: t, x: x }); }); });
+  $('counts').innerHTML = ['open', 'claimed', 'done'].map(function (k) {
+    return '<span class="status ' + k + '">' + label[k] + ' ' + (c[k] || 0) + '</span>'; }).join('') +
+    (trouble.length ? '<span class="status warn">Needs a look ' + trouble.length + '</span>' : '');
+
+  $('people').innerHTML = (B.people || []).map(function (p) {
+    return '<div class="person">' + dot(p.person) +
+      '<div class="agents">' + p.agents.map(esc).join(', ') + '</div>' +
+      '<div class="nums"><strong>' + p.done + '</strong> done · <strong>' + p.built + '</strong> built · <strong>' +
+      p.holds + '</strong> holding · <strong>' + p.steps + '</strong> steps</div></div>';
+  }).join('') || '<div class="person none">No steps recorded yet.</div>';
+
+  if (trouble.length) {
+    $('trouble-section').hidden = false;
+    trouble.sort(function (a, b) { return a.x.at < b.x.at ? -1 : a.x.at > b.x.at ? 1 : 0; });
+    $('trouble').innerHTML = trouble.map(function (e) {
+      var what = e.x.action.charAt(0).toUpperCase() + e.x.action.slice(1);
+      return '<li><span class="time">' + clock(e.x.at) + '</span><span class="rail"><span class="dot"></span></span>' +
+        '<div class="event"><code>' + esc(e.t.task) + '</code> ' + who(e.x.agent) + ' &nbsp;' + esc(what) + '</div></li>';
+    }).join('');
+  }
+
+  $('tasks').innerHTML = B.tasks.map(function (t) {
+    var flags = (t.trouble || []).map(function (x) { return x.kind; }).filter(function (k, i, a) { return a.indexOf(k) === i; });
+    return '<tr><td class="id">' + esc(t.task) + '</td><td>' + esc(t.title) +
+      (flags.length ? '<span class="flag">⚑ ' + esc(flags.join(', ')) + '</span>' : '') + '</td>' +
+      '<td><span class="status small ' + esc(t.status) + '">' + esc(label[t.status] || t.status) + '</span></td>' +
+      '<td>' + who(t.owner) + '</td>' +
+      '<td>' + (t.built_by ? who(t.built_by) : '<span class="none">–</span>') + '</td>' +
+      '<td>' + (t.done_by ? who(t.done_by) : '<span class="none">–</span>') + '</td>' +
+      '<td class="num">' + span(t.wait_s) + '</td><td class="num">' + span(t.work_s) + '</td>' +
+      '<td class="num">' + t.steps + '</td></tr>';
+  }).join('');
+
+  $('foot').innerHTML = 'A snapshot' + (B.as_of ? ' as of the last recorded step, ' + esc(new Date(B.as_of).toLocaleString()) : '') +
+    '. Re-run <code>clan board ' + esc(B.source) + '</code> to refresh it.';
+})();
+</script>
+</body>
+</html>

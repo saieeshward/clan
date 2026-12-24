@@ -12,6 +12,7 @@
 //! See `CLAN-SPEC.md` for the full format specification.
 
 pub mod agents;
+pub mod board;
 pub mod compress;
 pub mod container;
 pub mod create;

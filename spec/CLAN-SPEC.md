@@ -1164,7 +1164,7 @@ clan create --template <name> ...        # start a file with it
 
 - `render --template` sets `view.source: template:<name>`, `present: true`, writes `human/index.html` and a plain-text `human/index.txt` (title, brief, and where the live part is), and records no decision, like `clan render`. It is **idempotent**: when the file already holds exactly that view, the file is not written at all, so re-running over a tree of files changes no bytes (no churn for version control, nothing for `merge3` to merge). It writes a new generation (new `id`, lineage) only when the view changes: a new template, or a changed title or brief.
 - **Lookup:** `.clan/templates/<name>.html` in the file's folder or any parent up to the repository root (the folder holding `.git`), nearest first; else the built-in template of that name. A repository adds kinds, or replaces a built-in one, with a file there. Names are letters, digits, `-` and `_`.
-- **Built-in templates:** `task`, a task file's view (Section 24.6): status, owner, files, functions, what it waits for, how long it waited and how long the work took, which clan agents took part (one colour per person), and every step with its agent, `model` and rationale, and any message sent with it.
+- **Built-in templates:** `task`, a task file's view (Section 24.6): status, owner, files, functions, what it waits for, how long it waited and how long the work took, which clan agents took part (one colour per person), and every step with its agent, `model` and rationale, and any message sent with it. `board`, the page `clan board` writes (Section 24.7).
 
 ---
 
@@ -1331,6 +1331,16 @@ For a ready task the `next:` hint is the claim command above; for a stale task, 
 **`--board`** prints every task as a table, whether seen or not, and records nothing: task id, status, owner, whether the agent can take it now (`yes`; `stale (owner <owner>, <N> min)`, which may be taken over; `blocked by <needs>`; `no (not_by: <rule>)`; `no (left to <owner>)`; `no (your claim is stale, <N> min)`; `no` when claimed or done), title, and `files`/`symbols`. Ordered by task id (`T2` before `T10`).
 
 **`--wait`** blocks until there is at least one new item, then prints it exactly as a normal run (recording it as seen unless `--peek`) and exits 0. An idle agent keeps it running in the background, so it is woken as soon as work or a message lands, instead of waiting for a person. Every `--interval` seconds (default 3) it stats the `*.clan` files and reads them again only when one was added, removed, or changed size or modification time, or when a claimed task's lease runs out: it never sleeps past the moment the next claim goes stale, so a dead agent's claim wakes waiting agents although no file changed; a file that cannot be opened yet (being written) is skipped without a warning and read again next round. After `--timeout` seconds (default 1800; 0 waits forever) it prints `inbox: nothing new for <agent-id> after <N> s` and exits 0. Seen items are reloaded on each read, so a concurrent `clan inbox` that recorded them does not wake it.
+
+### 24.7 `clan board`: one page over all tasks
+
+```
+clan board [DIR] [-o FILE.clan|FILE.html] [--lease SECS] [--template NAME]
+```
+
+Builds one page over every task file under DIR (recursively, skipping dot folders and fork branches): for each task its status, current owner, who created, built and finished it, how long it waited for a claim and how long the work took (as the `task` template computes them), its number of steps, and anything that needs a look: a step that released, took over, flagged, reopened or reports a race, and a claim with no step for longer than its lease. Per person (clan agents grouped as in Section 24.6): their agents, and how many tasks they finished, built and hold, and how many steps they recorded. The page is the built-in `board` template (Section 23), one colour per person.
+
+The board is a **snapshot**, computed from the files alone: never from the clock or file times, so the same files always give the same bytes (its `id` and times derive from the content; "quiet" is measured against the newest step recorded in any task). Re-run it to refresh; a run that changes nothing writes nothing. Because it changes whenever any task does, it SHOULD NOT be committed: the default output is `.git/clan/board.clan` in DIR's repository, and an output inside the work tree draws a warning. `FILE.html` writes a standalone page with the data injected, for a browser.
 
 ---
 

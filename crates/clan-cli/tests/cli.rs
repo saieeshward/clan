@@ -2543,7 +2543,11 @@ fn render_template_writes_once_for_many_files() {
     // An unknown template fails for that file only, naming the known ones.
     let out = clan(&["render", "--template", "nope", fb]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("known: task"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("known: board, task"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
@@ -2589,4 +2593,77 @@ fn create_with_template_starts_with_the_view() {
         dir.path().join("x.clan").to_str().unwrap(),
     ]);
     assert!(!out.status.success(), "--template and --no-render conflict");
+}
+
+// --- clan board ---
+
+#[test]
+fn board_is_a_deterministic_snapshot_kept_out_of_the_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    std::fs::create_dir(repo.join(".git")).unwrap();
+    let tasks = repo.join("tasks");
+    std::fs::create_dir(&tasks).unwrap();
+    let a = task(&tasks, "T01", "Tokenizer");
+    task(&tasks, "T02", "Parser");
+    let out = clan(&[
+        "patch-data",
+        a.to_str().unwrap(),
+        "--set",
+        "status=claimed",
+        "--set",
+        "owner=clan-sai-a",
+        "--agent",
+        "clan-sai-a",
+        "--action",
+        "claimed T01",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // Default output: inside .git, out of the work tree.
+    let out = clan(&["board", tasks.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let board = repo.join(".git/clan/board.clan");
+    assert!(
+        stderr(&out).contains("2 tasks (1 open, 1 in progress, 0 done), 2 people"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("don't commit"), "{}", stderr(&out));
+    let first = std::fs::read(&board).unwrap();
+
+    // Same tasks, same bytes; nothing written.
+    let out = clan(&["board", tasks.to_str().unwrap()]);
+    assert!(stderr(&out).contains("is up to date"), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&board).unwrap(), first);
+    let out = clan(&["validate", board.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let data = stdout(&clan(&["read", "data", board.to_str().unwrap()]));
+    assert!(
+        data.contains("board: tasks") && data.contains("person: sai"),
+        "{data}"
+    );
+
+    // -o FILE.html: a standalone page; inside the work tree, with a warning.
+    let html = repo.join("board.html");
+    let out = clan(&[
+        "board",
+        tasks.to_str().unwrap(),
+        "-o",
+        html.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("don't commit it"), "{}", stderr(&out));
+    let page = std::fs::read_to_string(&html).unwrap();
+    assert!(
+        page.contains("<script>window.__CLAN__ = {\"data\":{"),
+        "{page}"
+    );
+    assert!(page.contains("Tokenizer") && page.contains("clan-sai-a"));
+
+    // Outside a repository, -o is required.
+    let lone = tempfile::tempdir().unwrap();
+    let out = clan(&["board", lone.path().to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("pass -o FILE"), "{}", stderr(&out));
 }

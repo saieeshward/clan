@@ -198,6 +198,28 @@ enum Commands {
         #[arg(long, value_name = "NAME")]
         template: Option<String>,
     },
+    /// One page over every task file under DIR: status, owner, who built and
+    /// finished each task, wait and work times, what each person's clan
+    /// agents did, and what needs a look (released, taken over, flagged,
+    /// quiet). A snapshot, deterministic from the files: re-run to refresh.
+    /// It changes whenever a task does, so keep it out of version control:
+    /// the default output is inside .git/.
+    Board {
+        /// Folder of task files, scanned recursively.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Output: FILE.clan (open it in the viewer) or FILE.html (a browser).
+        /// Default: .git/clan/board.clan in DIR's repository.
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// A claimed task with no step for this many seconds before the
+        /// newest step anywhere is shown as quiet (a task's `lease` key wins).
+        #[arg(long, value_name = "SECS", default_value_t = 600)]
+        lease: i64,
+        /// Template for the page (built in: `board`; or .clan/templates/<name>.html).
+        #[arg(long, value_name = "NAME", default_value = "board")]
+        template: String,
+    },
     /// Validate a .clan file and print a report.
     Validate {
         /// Path to the .clan file.
@@ -631,6 +653,12 @@ fn main() -> Result<()> {
             }
         }
         Commands::Render { files, template } => cmd_render(files, template, &hints),
+        Commands::Board {
+            dir,
+            output,
+            lease,
+            template,
+        } => cmd_board(dir, output, lease, template, &hints),
         Commands::Validate { file, strict } => cmd_validate(file, strict, &hints),
         Commands::Read { section } => cmd_read(section),
         Commands::Info { file } => cmd_info(file),
@@ -1417,6 +1445,101 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
+fn cmd_board(
+    dir: PathBuf,
+    output: Option<PathBuf>,
+    lease: i64,
+    template: String,
+    hints: &Hints,
+) -> Result<()> {
+    anyhow::ensure!(dir.is_dir(), "{} is not a folder", dir.display());
+    anyhow::ensure!(lease > 0, "--lease must be at least 1 second");
+    let repo = repo_root(&dir);
+    let output = match output {
+        Some(o) => o,
+        None => {
+            let git = repo
+                .as_deref()
+                .and_then(git_dir)
+                .context("DIR is not in a git repository: pass -o FILE")?;
+            git.join("clan").join("board.clan")
+        }
+    };
+    let tpl = clan_sdk::template::find(&template, &dir)?;
+    let board = clan_sdk::board::collect(&dir, &dir.display().to_string(), Some(lease));
+    for u in &board.unreadable {
+        eprintln!("warning: skipped {u}");
+    }
+    let html = output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    let bytes = if html {
+        clan_sdk::board::to_html(&board, &tpl)?.into_bytes()
+    } else {
+        clan_sdk::board::to_clan(&board, &tpl)?
+    };
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("could not create {}", parent.display()))?;
+    }
+    let summary = format!(
+        "{} tasks ({} open, {} in progress, {} done), {} people",
+        board.tasks.len(),
+        board.counts.get("open").unwrap_or(&0),
+        board.counts.get("claimed").unwrap_or(&0),
+        board.counts.get("done").unwrap_or(&0),
+        board.people.len()
+    );
+    if std::fs::read(&output).ok().as_deref() == Some(bytes.as_slice()) {
+        eprintln!("{} is up to date: {summary}", output.display());
+    } else {
+        write_atomic(&output, &bytes)?;
+        eprintln!("wrote {}: {summary}", output.display());
+    }
+    // A board inside the work tree churns on every run: say so.
+    if let (Some(repo), Ok(out)) = (repo, std::path::absolute(&output)) {
+        let in_git = repo.join(".git");
+        if out.starts_with(&repo) && !out.starts_with(&in_git) {
+            eprintln!(
+                "note: the board changes whenever a task does; don't commit it (add it to .gitignore)"
+            );
+        }
+    }
+    hints.emit(&[if html {
+        format!("open {} in a browser", output.display())
+    } else {
+        format!("open {} in the CLAN viewer", output.display())
+    }]);
+    Ok(())
+}
+
+/// The folder holding `.git` at or above `dir`.
+fn repo_root(dir: &Path) -> Option<PathBuf> {
+    let mut d = dir.canonicalize().ok()?;
+    loop {
+        if d.join(".git").exists() {
+            return Some(d);
+        }
+        d = d.parent()?.to_path_buf();
+    }
+}
+
+/// A repository's git folder: `.git`, or where a worktree's `.git` file
+/// points.
+fn git_dir(repo: &Path) -> Option<PathBuf> {
+    let dot = repo.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let target = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    Some(if target.is_absolute() {
+        target
+    } else {
+        repo.join(target)
+    })
+}
+
 fn cmd_validate(file: PathBuf, strict: bool, hints: &Hints) -> Result<()> {
     let clan =
         ClanFile::open(&file).with_context(|| format!("could not open {}", file.display()))?;
@@ -1879,6 +2002,7 @@ clan render <file>            => materialise the human view on demand
 clan render --template task <files...>  => live view (fields + who-did-what timeline), written once;
                                  re-running changes nothing. Templates: built in, or .clan/templates/<name>.html
 clan create --template task ...         => start a file with that view
+clan board <dir> [-o board.clan|board.html]  => one page over all task files (snapshot; don't commit it)
 clan patch-requirements <file> <yaml>  => declare tool/capability needs (agent/requirements.yaml)
 
 # VERIFY

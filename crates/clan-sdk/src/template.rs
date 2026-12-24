@@ -29,7 +29,10 @@ use crate::error::{Error, Result};
 use crate::manifest::{FileEntry, Lineage, ViewState};
 
 /// Built-in templates: `(name, html)`.
-pub const BUILTIN: &[(&str, &str)] = &[("task", include_str!("../templates/task.html"))];
+pub const BUILTIN: &[(&str, &str)] = &[
+    ("task", include_str!("../templates/task.html")),
+    ("board", include_str!("../templates/board.html")),
+];
 
 /// Where a repository keeps its own templates, relative to any folder from
 /// the file's up to the repository root.
@@ -519,12 +522,12 @@ mod tests {
         std::fs::write(outer.join(".clan/templates/outside.html"), "x").unwrap();
         assert_eq!(find("bug", &file).unwrap().html, "bug");
         assert!(find("outside", &file).is_err());
-        assert_eq!(available(&file), vec!["bug", "task"]);
+        assert_eq!(available(&file), vec!["board", "bug", "task"]);
 
         // Names are file stems only.
         assert!(find("../task", &file).is_err());
         assert!(find("", &file).is_err());
         let err = find("nope", &file).unwrap_err().to_string();
-        assert!(err.contains("known: bug, task"), "{err}");
+        assert!(err.contains("known: board, bug, task"), "{err}");
     }
 }
