@@ -557,7 +557,16 @@ pub enum SyncCmd {
         json: bool,
     },
     /// Bring a paused folder's conflicts into its files, to fix and submit.
-    Resolve,
+    ///
+    /// Text files get conflict markers; a .clan file is merged key by key; a
+    /// binary file keeps your version (nothing of yours is lost) and
+    /// --theirs takes the team's copy instead.
+    Resolve {
+        /// Take the team's copy of these files (e.g. a binary file both
+        /// sides changed) instead of yours.
+        #[arg(long, value_name = "PATH", num_args = 1..)]
+        theirs: Vec<String>,
+    },
     /// Leave the session; your files are unchanged.
     Leave {
         /// Also remove the seats, and any work in them.
@@ -594,7 +603,7 @@ pub fn main(cmd: SyncCmd) -> ! {
         SyncCmd::Remove { .. } => "remove",
         SyncCmd::Refound { .. } => "refound",
         SyncCmd::Status { .. } => "status",
-        SyncCmd::Resolve => "resolve",
+        SyncCmd::Resolve { .. } => "resolve",
         SyncCmd::Leave { .. } => "leave",
         SyncCmd::Seat { .. } => "seat",
     };
@@ -670,24 +679,7 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
             }
             let mut req = json!({"cmd": "submit", "msg": message, "agent": agent, "force": force});
             if !only.is_empty() {
-                let top = std::fs::canonicalize(&h.git.top).unwrap_or_else(|_| h.git.top.clone());
-                let mut rel = vec![];
-                for p in &only {
-                    let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
-                    let abs = match (abs.parent(), abs.file_name()) {
-                        (Some(d), Some(n)) => {
-                            std::fs::canonicalize(d).unwrap_or(d.to_path_buf()).join(n)
-                        }
-                        _ => abs,
-                    };
-                    match abs.strip_prefix(&top) {
-                        Ok(r) => rel.push(r.to_string_lossy().replace('\\', "/")),
-                        Err(_) => {
-                            return fail(format!("{p} is not in this folder ({})", top.display()))
-                        }
-                    }
-                }
-                req["only"] = json!(rel);
+                req["only"] = json!(rel_paths(&h, &only)?);
             }
             if let Some(t) = task {
                 req["task"] = json!(t);
@@ -714,7 +706,10 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
             json!({"cmd": "member_remove", "name": name, "wait_secs": 150}),
         ),
         SyncCmd::Refound { name, yes } => cmd_refound(&h, &name, yes),
-        SyncCmd::Resolve => ask(&h, json!({"cmd": "resolve"})),
+        SyncCmd::Resolve { theirs } => {
+            let rel = rel_paths(&h, &theirs)?;
+            ask(&h, json!({"cmd": "resolve", "theirs": rel}))
+        }
         SyncCmd::Status { json } => cmd_status(&h, json),
         SyncCmd::Seat {
             op,
@@ -724,6 +719,24 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
         } => cmd_seat(&h, op, name, path, force),
         SyncCmd::Leave { force } => cmd_leave(&h, force),
     }
+}
+
+/// Paths given on the command line, relative to this folder's top.
+fn rel_paths(h: &Home, paths: &[String]) -> Res<Vec<String>> {
+    let top = std::fs::canonicalize(&h.git.top).unwrap_or_else(|_| h.git.top.clone());
+    let mut rel = vec![];
+    for p in paths {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
+        let abs = match (abs.parent(), abs.file_name()) {
+            (Some(d), Some(n)) => std::fs::canonicalize(d).unwrap_or(d.to_path_buf()).join(n),
+            _ => abs,
+        };
+        match abs.strip_prefix(&top) {
+            Ok(r) => rel.push(r.to_string_lossy().replace('\\', "/")),
+            Err(_) => return fail(format!("{p} is not in this folder ({})", top.display())),
+        }
+    }
+    Ok(rel)
 }
 
 pub fn need_name(n: &str) -> Res<String> {
@@ -986,7 +999,10 @@ fn cmd_task(
     as_json: bool,
 ) -> Res<()> {
     if op == TaskOp::Status {
-        return ask(h, json!({"cmd": "task_status", "task": task}));
+        return ask(
+            h,
+            json!({"cmd": "task_status", "task": task, "json": as_json}),
+        );
     }
     let Some(task) = task else {
         return fail("which task? try: clan sync task claim T9");

@@ -42,6 +42,14 @@ impl Probe {
             .map_or(0, Vec::len)
     }
 
+    /// The committed task state the running daemon last wrote, in a v0.5
+    /// session: the log decides who holds a task. None when not in one, or
+    /// the daemon does not say.
+    pub fn log_tasks(&self) -> Option<LogTasks> {
+        self.me.as_ref()?;
+        log_tasks_of(self.running.as_ref()?)
+    }
+
     /// Folders paused on conflicts (this one, `""`, or a seat's name).
     pub fn paused(&self) -> bool {
         let Some(st) = &self.running else {
@@ -124,6 +132,47 @@ pub struct LogTask {
     pub done: bool,
     pub quiet: i64,
     pub lease: i64,
+    /// When the owner last acted, by the log's clock (ms); 0 if unknown.
+    pub act: i64,
+}
+
+/// Task id -> where it stands in the clan log (tasks never claimed are absent).
+pub type LogTasks = std::collections::BTreeMap<String, LogTask>;
+
+fn log_task(t: &Value) -> LogTask {
+    LogTask {
+        owner: t.get("owner").and_then(Value::as_str).map(String::from),
+        epoch: t.get("epoch").and_then(Value::as_u64).unwrap_or(0),
+        done: t.get("done").and_then(Value::as_bool).unwrap_or(false),
+        quiet: t.get("quiet").and_then(Value::as_i64).unwrap_or(0),
+        lease: t.get("lease").and_then(Value::as_i64).unwrap_or(0),
+        act: t.get("act").and_then(Value::as_i64).unwrap_or(0),
+    }
+}
+
+fn log_tasks_of(status: &Value) -> Option<LogTasks> {
+    let m = status.get("tasks")?.as_object()?;
+    Some(m.iter().map(|(k, v)| (k.clone(), log_task(v))).collect())
+}
+
+impl LogTask {
+    /// Seconds since the owner last acted, by this machine's clock.
+    pub fn quiet_now(&self) -> i64 {
+        if self.act <= 0 {
+            return self.quiet;
+        }
+        let now = (wall() * 1000.0) as i64;
+        ((now - self.act) / 1000).max(self.quiet)
+    }
+
+    /// (status, owner) as a task file should mirror them.
+    pub fn mirror(&self) -> (&'static str, Option<String>) {
+        match (&self.owner, self.done) {
+            (Some(o), true) => ("done", Some(o.clone())),
+            (Some(o), false) => ("claimed", Some(o.clone())),
+            (None, _) => ("open", None),
+        }
+    }
 }
 
 /// A client of the daemon running for this folder's clone.
@@ -168,13 +217,43 @@ impl Client {
             .and_then(Value::as_str)
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or(Value::Null);
-        Ok(all.get(task).map(|t| LogTask {
-            owner: t.get("owner").and_then(Value::as_str).map(String::from),
-            epoch: t.get("epoch").and_then(Value::as_u64).unwrap_or(0),
-            done: t.get("done").and_then(Value::as_bool).unwrap_or(false),
-            quiet: t.get("quiet").and_then(Value::as_i64).unwrap_or(0),
-            lease: t.get("lease").and_then(Value::as_i64).unwrap_or(0),
-        }))
+        Ok(all.get(task).map(log_task))
+    }
+
+    /// Every task's state in the log, as the daemon last wrote it (no
+    /// round trip); asked of the daemon when its status does not say.
+    pub fn log_tasks(&self) -> Res<LogTasks> {
+        if let Some(t) = self.h.running().as_ref().and_then(log_tasks_of) {
+            return Ok(t);
+        }
+        let out = ask_raw(&self.h, json!({"cmd": "task_status", "json": true}), 30.0)?;
+        if let Some(e) = out.get("err") {
+            return fail(e.as_str().unwrap_or("error").to_string());
+        }
+        let all: Value = out
+            .get("ok")
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(Value::Null);
+        Ok(all
+            .as_object()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), log_task(v))).collect())
+            .unwrap_or_default())
+    }
+
+    /// This folder's unsubmitted edits: (path, why a whole-folder submit
+    /// leaves it out: "generated", "new binary", or None).
+    pub fn changed(&self) -> Res<Vec<(String, Option<String>)>> {
+        let out = ask_raw(&self.h, json!({"cmd": "changed"}), 60.0)?;
+        if let Some(e) = out.get("err") {
+            return fail(e.as_str().unwrap_or("error").to_string());
+        }
+        let list: Vec<(String, Option<String>)> = out
+            .get("ok")
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        Ok(list)
     }
 
     /// One task operation (claim, takeover, beat, done, release); the

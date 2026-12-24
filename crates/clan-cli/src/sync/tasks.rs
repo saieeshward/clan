@@ -158,6 +158,44 @@ pub struct Task {
     pub lease: i64,
 }
 
+/// Why a task file at `path` for task `id`, showing `status` and `owner`
+/// (`none` for nobody), would say what the log state `t` does not; None when
+/// it mirrors it. The leader refuses such a change: the log decides who
+/// holds a task, files only mirror it.
+pub fn mirror_refusal(path: &str, id: &str, status: &str, owner: &str, t: &Task) -> Option<String> {
+    let (want_s, want_o, log) = match (&t.owner, t.done) {
+        (Some(o), true) => ("done", o.clone(), format!("it is done by {o}")),
+        (Some(o), false) => (
+            "claimed",
+            o.clone(),
+            format!("{o} holds it (epoch {})", t.epoch),
+        ),
+        (None, _) if t.epoch == 0 => ("open", "none".into(), "it was never claimed".into()),
+        (None, _) => (
+            "open",
+            "none".into(),
+            format!("it is open (epoch {})", t.epoch),
+        ),
+    };
+    if status == want_s && owner == want_o {
+        return None;
+    }
+    let fix = match (&t.owner, t.done, status) {
+        (Some(o), false, "done") if *o == owner => {
+            format!("{o} finishes it with: clan task done {id} -m \"how\"")
+        }
+        (None, false, "claimed") => format!("claim it with: clan task claim {id}"),
+        _ => format!(
+            "set them back (clan patch-data {path} --set status={want_s} --set owner={want_o}) \
+             and use clan task claim|done|release {id}"
+        ),
+    };
+    Some(format!(
+        "{path} says status {status}, owner {owner}, but the clan log says {log}. \
+         The log decides who holds a task; task files only mirror it. try: {fix}"
+    ))
+}
+
 /// The state machine, fed entry by entry.
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
@@ -296,6 +334,38 @@ mod tests {
 
     fn claim(a: &str) -> Req {
         req("T", a, Op::Claim { lease: Some(600) })
+    }
+
+    /// The cold-start trial: T3's file said done while the log said its
+    /// owner still held it. Such a file is refused; one that mirrors is not.
+    #[test]
+    fn a_task_file_may_not_say_more_or_less_than_the_log() {
+        let mut m = Machine::default();
+        let p = "tasks/T3.clan";
+        let t = |m: &Machine| m.tasks.get("T").cloned().unwrap_or_default();
+        assert_eq!(mirror_refusal(p, "T", "open", "none", &t(&m)), None);
+        let why = mirror_refusal(p, "T", "claimed", "a1", &t(&m)).unwrap();
+        assert!(
+            why.contains("never claimed") && why.contains("clan task claim T"),
+            "{why}"
+        );
+        m.apply(1, "c1", 0, &claim("a1"));
+        assert_eq!(mirror_refusal(p, "T", "claimed", "a1", &t(&m)), None);
+        let why = mirror_refusal(p, "T", "done", "a1", &t(&m)).unwrap();
+        assert!(
+            why.contains("a1 holds it (epoch 1)") && why.contains("clan task done T"),
+            "{why}"
+        );
+        assert!(mirror_refusal(p, "T", "open", "none", &t(&m)).is_some());
+        assert!(mirror_refusal(p, "T", "claimed", "a2", &t(&m)).is_some());
+        m.apply(2, "d1", 1, &req("T", "a1", Op::Done { epoch: 1 }));
+        assert_eq!(mirror_refusal(p, "T", "done", "a1", &t(&m)), None);
+        assert!(mirror_refusal(p, "T", "claimed", "a1", &t(&m)).is_some());
+        let mut m = Machine::default();
+        m.apply(1, "c1", 0, &claim("a1"));
+        m.apply(2, "r1", 1, &req("T", "a1", Op::Release { epoch: 1 }));
+        assert_eq!(mirror_refusal(p, "T", "open", "none", &t(&m)), None);
+        assert!(mirror_refusal(p, "T", "claimed", "a1", &t(&m)).is_some());
     }
 
     #[test]

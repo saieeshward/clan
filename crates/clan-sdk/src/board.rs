@@ -114,6 +114,19 @@ struct Step {
 /// files whose shared data has a `task` key count; fork branches
 /// (`X/*.clan` next to `X.clan`) are skipped.
 pub fn collect(dir: &Path, source: &str, lease_secs: Option<i64>) -> Board {
+    collect_with_log(dir, source, lease_secs, None)
+}
+
+/// [`collect`], with each task's status and owner taken from `log` (task id
+/// -> (status, owner)) where it has an entry: in a clan sync session the
+/// clan log decides who holds a task and task files only mirror it, so a
+/// file that lags cannot mislead the board.
+pub fn collect_with_log(
+    dir: &Path,
+    source: &str,
+    lease_secs: Option<i64>,
+    log: Option<&BTreeMap<String, (String, String)>>,
+) -> Board {
     let mut files = BTreeSet::new();
     walk(dir, &mut files);
     let mut tasks = Vec::new();
@@ -125,7 +138,17 @@ pub fn collect(dir: &Path, source: &str, lease_secs: Option<i64>) -> Board {
         let rel = rel_path(dir, &path);
         match ClanFile::open(&path) {
             Ok(clan) => {
-                if let Some(t) = read_task(&clan, rel) {
+                if let Some(mut t) = read_task(&clan, rel) {
+                    if let Some((status, owner)) = log.and_then(|l| l.get(&t.task.task)) {
+                        t.task.status = status.clone();
+                        t.task.owner = owner.clone();
+                        if status == "done" {
+                            t.task.done_by = Some(owner.clone());
+                        } else {
+                            t.task.done_by = None;
+                            t.task.done_at = None;
+                        }
+                    }
                     tasks.push(t);
                 }
             }
@@ -841,5 +864,40 @@ mod tests {
             Some("race")
         );
         assert_eq!(trouble_kind("built T20"), None);
+    }
+
+    /// In a clan sync session the log decides: a task file that lags (or
+    /// claims done the log never recorded) does not mislead the board.
+    #[test]
+    fn the_clan_log_overrides_what_task_files_say() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let log: BTreeMap<String, (String, String)> = [
+            (
+                "T10".to_string(),
+                ("claimed".to_string(), "clan-sai-a".to_string()),
+            ),
+            (
+                "T2".to_string(),
+                ("done".to_string(), "clan-shrey-a".to_string()),
+            ),
+        ]
+        .into();
+        let b = collect_with_log(dir.path(), "x", None, Some(&log));
+        let t = |id: &str| b.tasks.iter().find(|t| t.task == id).unwrap();
+        assert_eq!(
+            (t("T10").status.as_str(), t("T10").done_by.as_deref()),
+            ("claimed", None)
+        );
+        assert_eq!(t("T2").status, "done");
+        assert_eq!(t("T2").done_by.as_deref(), Some("clan-shrey-a"));
+        assert_eq!(b.counts["done"], 1);
+        assert_eq!(b.counts["claimed"], 1);
+        // without a log, the files
+        let b = collect(dir.path(), "x", None);
+        assert_eq!(
+            b.tasks.iter().find(|t| t.task == "T10").unwrap().status,
+            "done"
+        );
     }
 }

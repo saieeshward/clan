@@ -84,18 +84,18 @@ clan help loop: the agent work loop
   clan task claim T9           0: yours. 1: taken, pick another
   clan task show T9            brief, fields, history, messages
   (build it: touch only its files and symbols)
-  clan task beat T9 --note ..  every few minutes on long work, or others
-                               may take it over after its lease
-  clan task done T9 -m \"how\"   records it and submits your folder
+  clan task beat T9 --note ..  on long work, or others may take it over
+  clan task done T9 -m \"how\"   sends the task file and its files:
+                               (all your edits if none are listed);
+                               --also PATH adds a test you wrote
   clan task release T9         give it back unfinished
   clan task takeover T9        only when its owner went quiet past the lease
   clan msg <agent|all> \"text\" --task T9      talk; replies show in clan next
 
-claim, done and release end with \"landed\" (committed) or \"NOT landed\".
-Never report work done that did not land.
-Idle? Keep clan inbox <you> --wait running in the background (or as a hook
-when your turn ends): it returns as soon as work or a message arrives.
-Never poll.
+Answers end \"landed\" (committed), or start \"NOT\" with a try: line.
+Done only when clan task done says so; never report it otherwise.
+Idle? Keep clan inbox <you> --wait running in the background: it returns
+when work or a message arrives. Never poll.
 Agent id: --agent, else $CLAN_AGENT, else the seat's name.
 Exit: 0 yes/done, 1 no (take another), 2 usage or setup (read try:),
 3 unknown (repeat the same command; it is never done twice).
@@ -119,8 +119,9 @@ it: the brief, its fields, and who did what. Fields (shared data):
   clan task list               every task, and whether you can take it
   clan task show T9            one task in full
 
-In a clan sync session the clan log decides who holds a task (an epoch per
-claim), so two claims never both win; the file mirrors it for people.
+In a clan sync session the clan log decides who holds a task (an epoch
+per claim; two claims never both win). list, show and next read the log;
+the file mirrors it, and a submit that makes it differ is refused.
 Old per-agent branches (tasks/T9/*.clan): clan task close T9 folds them in.
 next: clan help loop, clan help view; flags: clan task --help
 ";
@@ -135,11 +136,15 @@ in a synced clone.
 
   clan sync submit -m \"what and why\" --agent <you> --wait
                        send your folder's edits; --wait answers
-                       committed or refused (clan task commands do this)
+                       committed or refused. Never sent: .gitignore'd,
+                       generated (__pycache__, *.pyc, node_modules,
+                       target/) and new binary files: name those with
+                       --only PATH. Unresolved <<<<<<< markers: refused
   clan sync status     session, leader, your open changes, PAUSED folders
   clan sync resolve    after PAUSED: brings the conflict into your files;
-                       fix the <<<<<<< markers keeping both intents,
-                       then submit again
+                       fix the <<<<<<< markers keeping both intents, then
+                       submit. A binary file keeps yours; --theirs FILE
+                       takes the team's
   clan sync task ...   the raw task log; clan task wraps it, use that
 
 Files change under you while you work: re-read a file just before editing.
@@ -245,7 +250,7 @@ clan help rules: what an agent must never do
 - Never write owner or status by hand; use clan task commands.
 - Never report work as done unless the command said landed.
 - Never touch more than the task's files and symbols, and never leave
-  half-written code on disk: a submit carries the whole folder.
+  half-written code on disk: clan sync submit carries the whole folder.
 - Never unzip or rezip a .clan file.
 - Never submit secrets; never pass --force to get past that check.
 - Stuck, or clan sync not running? Stop and tell your human.
@@ -401,6 +406,10 @@ pub struct TaskHere {
     pub stale: Vec<String>,
     /// Claimed by the agent, not done.
     pub mine: Vec<String>,
+    /// The agent's own claims gone quiet past their lease.
+    pub own_stale: Vec<String>,
+    /// Status and owner came from the clan log (a session), not the files.
+    pub from_log: bool,
 }
 
 /// Where the caller stands: everything `clan` with no arguments reports.
@@ -418,8 +427,11 @@ pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
     #[cfg_attr(not(feature = "sync"), allow(unused_mut))]
     let mut sync = SyncHere::default();
     #[cfg(feature = "sync")]
+    let mut log = None;
+    #[cfg(feature = "sync")]
     if let Some(r) = &repo {
         let p = crate::sync::client::probe(&r.common, &r.top);
+        log = p.log_tasks();
         sync = SyncHere {
             v03: p.v03,
             me: p.me.clone(),
@@ -451,7 +463,13 @@ pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
     };
     if !files.is_empty() {
         let me = agent.as_ref().map(|a| a.0.as_str()).unwrap_or("");
-        let board = clan_sdk::inbox::board(me, &files, None);
+        #[cfg_attr(not(feature = "sync"), allow(unused_mut))]
+        let mut board = clan_sdk::inbox::board(me, &files, None);
+        #[cfg(feature = "sync")]
+        if let Some(log) = &log {
+            overlay(&mut board, log);
+            tasks.from_log = true;
+        }
         for t in &board.tasks {
             tasks.total += 1;
             match t.status.as_str() {
@@ -469,6 +487,7 @@ pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
             match t.readiness(me, &board.tasks) {
                 clan_sdk::inbox::Readiness::Ready => tasks.ready.push(t.id.clone()),
                 clan_sdk::inbox::Readiness::Stale { .. } => tasks.stale.push(t.id.clone()),
+                clan_sdk::inbox::Readiness::OwnStale(_) => tasks.own_stale.push(t.id.clone()),
                 _ => {}
             }
         }
@@ -478,6 +497,26 @@ pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
         sync,
         agent,
         tasks,
+    }
+}
+
+/// In a clan sync session the clan log decides who holds a task: put its
+/// status and owner over what the task files say (a file can lag behind the
+/// log). A task the log has never seen keeps its file's state: it can only
+/// be open, or from before the session (the leader refuses a change that
+/// makes a task file claim more than the log).
+#[cfg(feature = "sync")]
+pub fn overlay(board: &mut clan_sdk::inbox::Board, log: &crate::sync::client::LogTasks) {
+    use std::time::Duration;
+    for t in &mut board.tasks {
+        let Some(l) = log.get(&t.id) else { continue };
+        let (status, owner) = l.mirror();
+        t.status = status.into();
+        t.owner = owner;
+        if l.lease > 0 {
+            t.lease = Duration::from_secs(l.lease as u64);
+        }
+        t.idle = Some(Duration::from_secs(l.quiet_now().max(0) as u64));
     }
 }
 
@@ -518,7 +557,7 @@ pub fn next_step(h: &Here) -> Option<(String, String)> {
     if s.paused {
         return Some((
             "clan sync resolve".into(),
-            "your folder is paused on a conflict: fix the <<<<<<< markers, then submit".into(),
+            "your folder is paused on a conflict: it says what to fix, then submit".into(),
         ));
     }
     let local = if s.me.is_none() {

@@ -20,6 +20,9 @@ use super::daemon::Daemon;
 use super::git::{tail, Git, Opt};
 use super::{err, fail, name_ok, secretish, sign, token_hex, wall, Change, Res, MAX_PATCH};
 
+/// Files a whole-folder submit left out, with why ("generated", "new binary").
+pub type Skipped = Vec<(String, &'static str)>;
+
 pub struct Folder {
     pub seat: String,
     pub path: String,
@@ -133,6 +136,84 @@ pub fn say_line(msg: &str) {
     println!("{} {msg}", chrono::Local::now().format("%H:%M:%S "));
 }
 
+/// A file a tool generates (bytecode, dependencies, build output, OS
+/// litter): a whole-folder submit never sends it, and a clash on it is
+/// settled by taking the team's copy. A `.clan` file never is.
+pub fn generated(path: &str) -> bool {
+    const DIRS: &[&str] = &[
+        "__pycache__",
+        "node_modules",
+        "target",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        ".gradle",
+    ];
+    const NAMES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+    const EXTS: &[&str] = &["pyc", "pyo", "class", "o", "obj"];
+    if path.ends_with(".clan") {
+        return false;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let name = parts.last().copied().unwrap_or("");
+    parts[..parts.len().saturating_sub(1)]
+        .iter()
+        .any(|d| DIRS.contains(d))
+        || NAMES.contains(&name)
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(stem, x)| !stem.is_empty() && EXTS.contains(&x))
+}
+
+/// The note on files a whole-folder submit left out, one line per kind.
+pub fn not_sent(skipped: &[(String, &'static str)]) -> String {
+    let mut out = vec![];
+    for kind in ["generated", "new binary"] {
+        let ps: Vec<&str> = skipped
+            .iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(p, _)| p.as_str())
+            .collect();
+        if ps.is_empty() {
+            continue;
+        }
+        let shown = ps.iter().take(6).copied().collect::<Vec<_>>().join(", ");
+        let more = if ps.len() > 6 { " ..." } else { "" };
+        out.push(if kind == "generated" {
+            format!("not sent (generated, add to .gitignore): {shown}{more}")
+        } else {
+            format!(
+                "not sent (new binary file): {shown}{more}. On purpose? clan sync submit --only {} -m \"...\"",
+                ps[0]
+            )
+        });
+    }
+    out.join("\n")
+}
+
+/// Whether bytes look binary, by git's rule: a NUL in the first 8000.
+pub fn binary(b: &[u8]) -> bool {
+    b.iter().take(8000).any(|&c| c == 0)
+}
+
+/// Whether text holds unresolved conflict markers (a `<<<<<<< ` line, then
+/// `=======`, then `>>>>>>> `).
+pub fn has_markers(b: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(b);
+    let mut stage = 0;
+    for l in s.lines() {
+        stage = match stage {
+            0 if l.starts_with("<<<<<<< ") || l == "<<<<<<<" => 1,
+            1 if l == "=======" => 2,
+            2 if l.starts_with(">>>>>>> ") || l == ">>>>>>>" => return true,
+            s => s,
+        };
+    }
+    false
+}
+
 pub fn first_line(s: &str, n: usize) -> String {
     s.lines().next().unwrap_or("").chars().take(n).collect()
 }
@@ -160,6 +241,76 @@ impl Daemon {
 
     pub fn f(&mut self, seat: &str) -> &mut Folder {
         self.folders.get_mut(seat).expect("a known folder")
+    }
+
+    /// The bytes of `path` in `tree`, if it is there.
+    pub fn blob(&self, tree: &str, path: &str) -> Option<Vec<u8>> {
+        match self.git.exec(
+            &["cat-file", "blob", &format!("{tree}:{path}")],
+            &Opt {
+                ok: &[0, 128],
+                ..Default::default()
+            },
+        ) {
+            Ok((0, b)) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The files of the change `synced` -> `tree` that a whole-folder submit
+    /// leaves out, with why: generated files added or changed, and binary
+    /// files that are new. Removing one is still sent.
+    pub fn junk(&self, synced: &str, tree: &str) -> Res<Skipped> {
+        let out = self.git.run(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--name-status",
+            synced,
+            tree,
+        ])?;
+        let mut it = out.split('\0').filter(|x| !x.is_empty());
+        let mut added = vec![];
+        let mut skip = vec![];
+        while let (Some(st), Some(path)) = (it.next(), it.next()) {
+            if st == "D" {
+                continue;
+            }
+            if generated(path) {
+                skip.push((path.to_string(), "generated"));
+            } else if st == "A" && !path.ends_with(".clan") {
+                added.push(path.to_string());
+            }
+        }
+        for p in added {
+            if self.blob(tree, &p).is_some_and(|b| binary(&b)) {
+                skip.push((p, "new binary"));
+            }
+        }
+        Ok(skip)
+    }
+
+    /// The folder's unsubmitted edits: `[[path, why it is left out of a
+    /// whole-folder submit, or null], ...]`, as JSON.
+    pub fn changed(&mut self, seat: &str) -> Res<String> {
+        self.sync_folder(seat, &HashSet::new())?;
+        let fg = self.fgit(seat)?;
+        let (tree, _) = fg.snapshot()?;
+        let synced = match self.folders[seat].synced.clone() {
+            Some(s) => s,
+            None => self.main_tree()?,
+        };
+        let junk = self.junk(&synced, &tree)?;
+        let list: Vec<Value> = fg
+            .files(&synced, &tree)?
+            .into_iter()
+            .map(|p| {
+                let why = junk.iter().find(|(j, _)| *j == p).map(|(_, w)| *w);
+                json!([p, why])
+            })
+            .collect();
+        Ok(serde_json::to_string(&list)?)
     }
 
     pub fn main_tree(&self) -> Res<String> {
@@ -257,11 +408,11 @@ impl Daemon {
         force: bool,
         task: Option<Value>,
         only: Option<&[String]>,
-    ) -> Res<(String, Vec<String>)> {
+    ) -> Res<(String, Vec<String>, Skipped)> {
         let who = if seat.is_empty() { "you" } else { "this seat" };
         let clash = |b: &[String]| {
             err(format!(
-                "a teammate changed the same lines as {who} in: {}. Run: clan sync resolve",
+                "PAUSED: a teammate changed the same lines as {who} in: {}. try: clan sync resolve",
                 b.join(", ")
             ))
         };
@@ -276,16 +427,53 @@ impl Daemon {
         let (tree, _) = fg.snapshot()?;
         let synced = self.folders[seat].synced.clone().unwrap_or_default();
         // --only: just those paths; the folder's other edits stay unsubmitted
+        // the whole folder: never generated files, nor new binary files,
+        // unless named with --only (.gitignore is respected by the snapshot)
+        let skipped = match only {
+            Some(_) => vec![],
+            None => self.junk(&synced, &tree)?,
+        };
         let tree = match only {
             Some(paths) => fg.overlay(&synced, &tree, paths)?,
-            None => tree,
+            None if skipped.is_empty() => tree,
+            None => {
+                let keep: Vec<String> = fg
+                    .files(&synced, &tree)?
+                    .into_iter()
+                    .filter(|p| !skipped.iter().any(|(s, _)| s == p))
+                    .collect();
+                fg.overlay(&synced, &tree, &keep)?
+            }
         };
         let files = fg.files(&synced, &tree)?;
         if files.is_empty() {
             return fail(match only {
                 Some(p) => format!("nothing to submit in {}", p.join(", ")),
+                None if !skipped.is_empty() => format!(
+                    "nothing to submit: {}",
+                    not_sent(&skipped).replace("\n", " ")
+                ),
                 None => "nothing to submit: no edits since your last submit".to_string(),
             });
+        }
+        if !force {
+            let marked: Vec<&String> = files
+                .iter()
+                .filter(|p| !p.ends_with(".clan"))
+                .filter(|p| {
+                    self.blob(&tree, p)
+                        .is_some_and(|b| !binary(&b) && has_markers(&b))
+                })
+                .collect();
+            if !marked.is_empty() {
+                let m: Vec<&str> = marked.iter().map(|x| x.as_str()).collect();
+                return fail(format!(
+                    "not sent: {} still {} conflict markers (<<<<<<<). Edit them out, keeping both \
+                     intents, then submit again (--force if they are meant to be there)",
+                    m.join(", "),
+                    if m.len() > 1 { "have" } else { "has" }
+                ));
+            }
         }
         let risky: Vec<&String> = files.iter().filter(|x| secretish(x)).collect();
         if !risky.is_empty() && !force {
@@ -318,7 +506,7 @@ impl Daemon {
             c.cid,
             if n > 1 { "s" } else { "" }
         ));
-        Ok((c.cid, files))
+        Ok((c.cid, files, skipped))
     }
 
     /// Take back change i of a folder and all its later ones: they become
@@ -335,6 +523,7 @@ impl Daemon {
         self.bury(gone.iter().map(|c| c.cid.clone()).collect());
         let label = self.folders[seat].label(false);
         for c in gone {
+            self.back_why.insert(c.cid.clone(), why.trim().to_string());
             self.say(format!(
                 "TAKEN BACK {} \"{}\": {why}. The edits are still in {label}.",
                 c.cid, c.msg
@@ -482,6 +671,14 @@ impl Daemon {
         let (mine, idx) = fg.snapshot()?;
         let synced = self.folders[seat].synced.clone().unwrap_or_default();
         let (tree, bad) = self.git.merge(&synced, &mine, target)?;
+        // A clash on a generated file is no clash: take the team's copy (the
+        // tool makes it again). Only real files pause the folder.
+        let (gen, bad): (Vec<String>, Vec<String>) = bad.into_iter().partition(|p| generated(p));
+        let tree = if gen.is_empty() {
+            tree
+        } else {
+            self.git.overlay(&tree, target, &gen)?
+        };
         if !bad.is_empty() && !markers {
             if self.folders[seat].blocked.as_ref() != Some(&bad) {
                 let f = &self.folders[seat];
@@ -519,6 +716,13 @@ impl Daemon {
                 "updated {label}: {}{}",
                 shown.join(", "),
                 if files.len() > 6 { " ..." } else { "" }
+            ));
+        }
+        if !gen.is_empty() {
+            let label = self.folders[seat].label(false);
+            self.say(format!(
+                "{label}: took the team's copy of generated {} (your tools make it again)",
+                gen.join(", ")
             ));
         }
         let f = self.f(seat);
@@ -559,22 +763,80 @@ impl Daemon {
             .filter(|x| x.ends_with(".clan"))
             .cloned()
             .collect();
-        let texts: Vec<String> = files
-            .iter()
-            .filter(|x| !x.ends_with(".clan"))
-            .cloned()
-            .collect();
+        // Say what is really in each file now: markers only where there are.
+        let fpath = PathBuf::from(&self.folders[seat].path);
+        let (mut texts, mut bins, mut other) = (vec![], vec![], vec![]);
+        for x in files.iter().filter(|x| !x.ends_with(".clan")) {
+            match std::fs::read(fpath.join(x)) {
+                Ok(b) if !binary(&b) && has_markers(&b) => texts.push(x.clone()),
+                Ok(b) if binary(&b) => bins.push(x.clone()),
+                _ if self.blob(&mine, x).is_some_and(|b| binary(&b)) => bins.push(x.clone()),
+                _ => other.push(x.clone()),
+            }
+        }
         let mut out = vec![];
         if !texts.is_empty() {
             out.push(format!(
-                "Conflict markers (<<<<<<<) are now in: {}. Edit them, then: clan sync submit -m \"...\"",
+                "Conflict markers (<<<<<<<) are now in: {}. Edit them, keeping both intents, then: clan sync submit -m \"...\"",
                 texts.join(", ")
+            ));
+        }
+        for b in &bins {
+            out.push(format!(
+                "{b} is binary: no conflict markers can go in it, and both sides changed it. \
+                 Your version is kept in your folder (nothing of yours was lost).\n          \
+                 Keep yours: submit as usual. Take the team's: clan sync resolve --theirs {b}"
+            ));
+        }
+        if !other.is_empty() {
+            out.push(format!(
+                "{}: changed on one side and deleted on the other; your folder holds the changed \
+                 version (or none). Check it; clan sync resolve --theirs <file> takes the team's",
+                other.join(", ")
             ));
         }
         if !clans.is_empty() {
             out.push(self.resolve_clans(seat, &clans, &base, &mine, &want));
         }
+        if out.is_empty() {
+            out.push("resolved: the folder is up to date".into());
+        }
         Ok(out.join("\n"))
+    }
+
+    /// `clan sync resolve --theirs PATH...`: put the team's copy (the
+    /// committed log's) of each path into the folder, then resolve.
+    pub fn take_theirs(&mut self, seat: &str, paths: &[String]) -> Res<String> {
+        let main = self.main_tree()?;
+        let fpath = PathBuf::from(&self.folders[seat].path);
+        let mut took = vec![];
+        for p in paths {
+            let p = p.trim_start_matches("./");
+            if p.is_empty() || p.split('/').any(|c| c == "..") {
+                return fail(format!("{p:?} is not a path in this folder"));
+            }
+            let dest = fpath.join(p);
+            match self.blob(&main, p) {
+                Some(b) => {
+                    if let Some(d) = dest.parent() {
+                        std::fs::create_dir_all(d)?;
+                    }
+                    std::fs::write(&dest, b)?;
+                    took.push(format!("{p} (the team's copy)"));
+                }
+                None => {
+                    let _ = std::fs::remove_file(&dest);
+                    took.push(format!("{p} (removed: the team has none)"));
+                }
+            }
+        }
+        let rest = self.resolve(seat)?;
+        let mut out = format!("took {}", took.join(", "));
+        if rest != "nothing to resolve" {
+            out.push('\n');
+            out.push_str(&rest);
+        }
+        Ok(out)
     }
 
     /// A .clan is a zip: no conflict markers. Merge it again with the team's
@@ -843,5 +1105,62 @@ impl Daemon {
         let _ = std::fs::remove_file(self.h.path(&format!("seat-{name}.index")));
         self.say(format!("seat {name} removed"));
         Ok(format!("seat {name} removed ({})", f.path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_files_are_known_by_name_and_clan_files_never_are() {
+        for p in [
+            "textkit/__pycache__/__init__.cpython-312.pyc",
+            "__pycache__/x.txt",
+            "a/b.pyc",
+            "web/node_modules/left-pad/index.js",
+            "target/debug/clan",
+            "crates/x/target/release/y",
+            ".DS_Store",
+            "docs/.DS_Store",
+            "Main.class",
+            "src/x.o",
+            ".pytest_cache/v/cache",
+        ] {
+            assert!(generated(p), "{p}");
+        }
+        for p in [
+            "textkit/__init__.py",
+            "tasks/T3.clan",
+            "target/T3.clan",
+            "src/target.rs",
+            "targets/x.py",
+            "logo.png",
+            ".pyc",
+            "docs/node_modules.md",
+        ] {
+            assert!(!generated(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn markers_need_all_three_lines_and_binary_is_a_nul() {
+        let m = b"a\n<<<<<<< 1234abcd\nmine\n=======\ntheirs\n>>>>>>> 9876fedc\nb\n";
+        assert!(has_markers(m));
+        assert!(!has_markers(b"a\n<<<<<<< not a conflict\nb\n"));
+        assert!(!has_markers(b"=======\n>>>>>>> x\n"));
+        assert!(binary(b"\x00\x01pyc"));
+        assert!(!binary(b"plain text\n"));
+    }
+
+    #[test]
+    fn the_not_sent_note_names_the_files_and_how_to_send_one() {
+        let note = not_sent(&[
+            ("a/__pycache__/x.pyc".into(), "generated"),
+            ("logo.png".into(), "new binary"),
+        ]);
+        assert!(note.contains("not sent (generated, add to .gitignore): a/__pycache__/x.pyc"));
+        assert!(note.contains("clan sync submit --only logo.png"), "{note}");
+        assert_eq!(not_sent(&[]), "");
     }
 }

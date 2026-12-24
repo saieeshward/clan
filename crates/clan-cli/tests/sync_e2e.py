@@ -355,6 +355,161 @@ def main():
             return f'{w} won the claim race, {l} was told to take another; beat sent only the task file; done landed the work'
         step('clan task: one command per step, across members', work_loop)
 
+        def coldstart_trial():
+            """The cold-start trial, replayed: two seats on one file, Python bytecode appearing untracked,
+            done hitting a conflict, resolve, then a plain submit. Afterwards the log and the task files
+            agree, nothing claims done that the log does not, and no generated file is tracked."""
+            n = 'b'
+            B = t.dir(n)
+            env = t.env(n)
+
+            def run(cwd, *a):
+                r = subprocess.run([CLAN, *a], cwd=cwd, env=env, capture_output=True, text=True, timeout=300)
+                return r.returncode, r.stdout + r.stderr
+
+            def put(d, f, data):
+                p = os.path.join(d, f)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, 'wb' if isinstance(data, bytes) else 'w') as h:
+                    h.write(data)
+
+            def get(d, f, mode='r'):
+                try:
+                    return open(os.path.join(d, f), mode).read()
+                except FileNotFoundError:
+                    return None
+
+            def on_main(f):
+                """f as committed by the log (b's main branch follows it at once; GitHub's a little later)."""
+                r = subprocess.run(['git', 'show', 'main:' + f], cwd=B, capture_output=True)
+                return r.stdout if r.returncode == 0 else None
+
+            def main_fields(task):
+                """status and owner of tasks/<task>.clan on main (GitHub's copy)."""
+                p = os.path.join(t.d, f'{task}.main.clan')
+                with open(p, 'wb') as h:
+                    h.write(on_main(f'tasks/{task}.clan'))
+                code, out = run(t.d, 'read', 'data', p)
+                f = dict(re.findall(r'^(status|owner): (\S+)', out, re.M))
+                return f.get('status'), f.get('owner')
+
+            def log_of(task):
+                return json.loads(t.cli(n, 'task', 'status', task, '--json'))[task]
+
+            def agree(task):
+                """The committed task file mirrors the log: never more, never less."""
+                seen = []
+
+                def ok():
+                    lg, got = log_of(task), main_fields(task)
+                    want = ('done' if lg['done'] else 'claimed' if lg['owner'] else 'open', lg['owner'] or 'none')
+                    seen.append((got, want))
+                    return got == want
+                try:
+                    t.wait(f'{task}: file and log agree', ok, 10)
+                except AssertionError:
+                    raise AssertionError(f'{task}: committed file says {seen[-1][0]}, log says {seen[-1][1]}')
+
+            doc = '"""Text helpers."""\n\n\ndef slugify(text):\n    return text\n'
+            put(B, 'textkit/__init__.py', doc)
+            put(B, 'assets/logo.bin', b'\x00logo v0\n')
+            code, out = run(B, 'sync', 'submit', '--only', 'textkit/__init__.py', 'assets/logo.bin', '-m', 'textkit', '--wait')
+            assert code == 0 and 'committed' in out, out
+            for task, sym in (('X1', 'wrap'), ('X2', 'title_case')):
+                code, out = run(B, 'task', 'new', task, sym, '--brief', f'write {sym}', '--files',
+                                'textkit/__init__.py,assets/logo.bin', '--symbols', sym, '--agent', f'clan-{n}')
+                assert code == 0 and 'landed' in out, out
+            seats = {}
+            for s in 'xy':
+                code, out = run(B, 'sync', 'seat', 'add', f'clan-{n}-{s}')
+                assert code == 0, out
+                seats[s] = re.search(r'is ready: (\S+)', out)[1]
+            X, Y = seats['x'], seats['y']
+            t.wait('the seats have the tasks', lambda: all(get(d, 'tasks/X2.clan', 'rb') for d in (X, Y)), 30)
+            for d, task in ((X, 'X1'), (Y, 'X2')):
+                code, out = run(d, 'task', 'claim', task)
+                assert code == 0 and 'is yours' in out, out
+            pyc = 'textkit/__pycache__/__init__.cpython-312.pyc'
+            # x works first and leaves its edits unsubmitted; running Python made bytecode in both seats
+            put(X, 'textkit/__init__.py', '"""Text helpers, wrapped."""\n\n\ndef slugify(text):\n    return text\n\n\ndef wrap(t, w):\n    return [t]\n')
+            put(X, 'assets/logo.bin', b'\x00logo by x\n')
+            put(X, pyc, b'\x00\x01x bytecode')
+            put(Y, 'textkit/__init__.py', '"""Text helpers, titled."""\n\n\ndef slugify(text):\n    return text\n\n\ndef title_case(t):\n    return t.title()\n')
+            put(Y, 'assets/logo.bin', b'\x00logo by y\n')
+            put(Y, pyc, b'\x00\x01y bytecode')
+            put(Y, 'notes.txt', 'scratch\n')
+            # y finishes first: done sends only the task's work, never the bytecode
+            code, out = run(Y, 'task', 'done', 'X2', '-m', 'title_case')
+            assert code == 0 and 'landed: committed' in out, out
+            assert pyc in out and 'generated' in out and 'notes.txt' in out and '--only notes.txt' in out, out
+            assert on_main(pyc) is None, 'bytecode must never be sent by done'
+            assert on_main('notes.txt') is None, 'done sends only the task\'s files'
+            agree('X2')
+            # x's unsubmitted edits now clash: x's folder pauses
+            t.wait('x pauses', lambda: ((t.status(n) or {}).get('seats', {}).get(f'clan-{n}-x') or {}).get('blocked'), 30)
+            before = get(X, 'tasks/X1.clan', 'rb')
+            code, out = run(X, 'task', 'done', 'X1', '-m', 'wrap')
+            assert code == 1, (code, out)
+            assert out.startswith('NOT done: not landed') and 'try: clan sync resolve' in out, out
+            assert 'is done' not in out, out
+            assert get(X, 'tasks/X1.clan', 'rb') == before, 'a done that did not land must leave the task file as it was'
+            lg = log_of('X1')
+            assert lg['owner'] == f'clan-{n}-x' and not lg['done'], lg
+            code, out = run(X, 'task', 'list')
+            assert re.search(r'X1\s.*claimed', out) and not re.search(r'X1\s.*done', out), out
+            # resolve: markers only where there are markers; the binary file keeps x's version
+            code, out = run(X, 'sync', 'resolve')
+            assert code == 0, out
+            assert re.search(r'markers \(<<<<<<<\) are now in: textkit/__init__\.py\.', out), out
+            assert 'assets/logo.bin is binary' in out and '--theirs assets/logo.bin' in out, out
+            assert pyc not in out, out
+            assert get(X, 'assets/logo.bin', 'rb') == b'\x00logo by x\n'
+            # a plain submit with the markers still in is refused
+            code, out = run(X, 'sync', 'submit', '-m', 'X1 work', '--agent', f'clan-{n}-x', '--wait')
+            assert code == 1 and 'conflict markers' in out, out
+            put(X, 'textkit/__init__.py', '"""Text helpers, wrapped and titled."""\n\n\ndef slugify(text):\n    return text\n\n\n'
+                'def title_case(t):\n    return t.title()\n\n\ndef wrap(t, w):\n    return [t]\n')
+            code, out = run(X, 'sync', 'submit', '-m', 'X1 work', '--agent', f'clan-{n}-x', '--wait')
+            assert code == 0 and 'committed' in out, out
+            assert 'generated' in out and pyc in out, out
+            assert on_main(pyc) is None and on_main('assets/logo.bin') == b'\x00logo by x\n'
+            agree('X1')
+            # the trial's lie, by hand: the file says done, the log does not. The leader refuses it.
+            code, out = run(X, 'patch-data', 'tasks/X1.clan', '--set', 'status=done', '--agent', f'clan-{n}-x', '--action', 'by hand')
+            assert code == 0, out
+            code, out = run(X, 'sync', 'submit', '-m', 'X1 done by hand', '--agent', f'clan-{n}-x', '--wait')
+            assert code == 1 and 'the clan log says' in out and 'clan task done X1' in out, out
+            agree('X1')
+            code, out = run(X, 'task', 'show', 'X1')
+            assert '[claimed]' in out and 'task file here says done' in out, out
+            code, out = run(X, 'task', 'done', 'X1', '-m', 'wrap, after a conflict')
+            assert code == 0 and 'X1 is done, by you' in out and 'landed: committed' in out, out
+            for task in ('X1', 'X2'):
+                agree(task)
+                assert log_of(task)['done'], task
+            # bytecode tracked on purpose (--only), as it was on main after the trial: a clash on it no
+            # longer pauses a folder, the team's copy is taken; removing it is a normal submit
+            code, out = run(X, 'sync', 'submit', '--only', pyc, '-m', 'bytecode, on purpose', '--wait')
+            assert code == 0 and 'committed' in out, out
+            t.wait('y has the bytecode', lambda: get(Y, pyc, 'rb') == b'\x00\x01x bytecode', 30)
+            put(Y, pyc, b'\x00\x01y ran python again')
+            put(X, pyc, b'\x00\x01x ran python again')
+            code, out = run(X, 'sync', 'submit', '--only', pyc, '-m', 'bytecode again', '--wait')
+            assert code == 0 and 'committed' in out, out
+            t.wait('y takes the team\'s bytecode', lambda: get(Y, pyc, 'rb') == b'\x00\x01x ran python again', 30)
+            assert not ((t.status(n) or {}).get('seats', {}).get(f'clan-{n}-y') or {}).get('blocked'), t.status(n)
+            assert 'took the team\'s copy of generated' in t.log(n), t.log(n)[-2000:]
+            os.remove(os.path.join(X, pyc))
+            code, out = run(X, 'sync', 'submit', '-m', 'no bytecode in git', '--wait')
+            assert code == 0 and 'committed' in out, out
+            t.wait('the bytecode is gone from main', lambda: on_main(pyc) is None, 30)
+            # and GitHub's main (mirrored a moment later) tracks no generated file
+            t.wait('GitHub has no bytecode', lambda: '__pycache__' not in sh(t.remote, 'git', 'ls-tree', '-r', '--name-only', 'main')
+                   and on_main('tasks/X1.clan') == subprocess.run(['git', 'show', 'main:tasks/X1.clan'], cwd=t.remote,
+                                                                  capture_output=True).stdout, 60)
+            return 'bytecode never sent; done on a paused folder said NOT done and left the file; resolve named the binary file; the hand-made "done" was refused by the leader; log and files agree'
+        step('cold-start trial: a done that did not land never shows as done', coldstart_trial)
+
         def one_down():
             down = 'c' if t.leader() != 'c' else 'b'
             up = 'b' if down == 'c' else 'c'

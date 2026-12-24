@@ -1624,7 +1624,30 @@ fn cmd_board(
         }
     };
     let tpl = clan_sdk::template::find(&template, &dir)?;
-    let board = clan_sdk::board::collect(&dir, &dir.display().to_string(), Some(lease));
+    // in a clan sync session, who holds what comes from the clan log
+    #[cfg(feature = "sync")]
+    let log: Option<std::collections::BTreeMap<String, (String, String)>> =
+        guide::find_repo(&std::path::absolute(&dir).unwrap_or(dir.clone()))
+            .and_then(|r| crate::sync::client::probe(&r.common, &r.top).log_tasks())
+            .map(|l| {
+                l.iter()
+                    .map(|(k, t)| {
+                        let (s, o) = t.mirror();
+                        (
+                            k.clone(),
+                            (s.to_string(), o.unwrap_or_else(|| "none".into())),
+                        )
+                    })
+                    .collect()
+            });
+    #[cfg(not(feature = "sync"))]
+    let log: Option<std::collections::BTreeMap<String, (String, String)>> = None;
+    let board = clan_sdk::board::collect_with_log(
+        &dir,
+        &dir.display().to_string(),
+        Some(lease),
+        log.as_ref(),
+    );
     for u in &board.unreadable {
         eprintln!("warning: skipped {u}");
     }

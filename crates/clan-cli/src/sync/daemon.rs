@@ -343,6 +343,8 @@ pub struct Daemon {
     pub clock: f64,
     wall_last: Option<f64>,
     pub said: Vec<String>,
+    /// change id -> why it was taken back, for the submitter's answer
+    pub back_why: HashMap<String, String>,
 }
 
 impl Daemon {
@@ -463,6 +465,7 @@ impl Daemon {
             clock: 0.0,
             wall_last: None,
             said: vec![],
+            back_why: HashMap::new(),
         })
     }
 
@@ -1529,7 +1532,12 @@ impl Daemon {
             "cid": c.cid, "v": c.v, "author": c.author, "agent": c.agent, "msg": c.msg, "who": c.who,
             "after": c.after, "time": c.time, "sig": c.sig, "patch_sha": c.patch_sha(),
         }});
-        if let Some(t) = &task {
+        // The log decides who holds a task; task files only mirror it. A
+        // change that would make a task file's status or owner disagree with
+        // the log (after this entry) is refused, whoever sent it.
+        let kk = self.core.last();
+        let mut m = self.machine(kk);
+        let tagged = task.as_ref().map(|t| {
             let epoch = t["epoch"].as_u64().unwrap_or(0);
             let op = if t["done"].as_bool().unwrap_or(false) {
                 Op::Done { epoch }
@@ -1546,9 +1554,23 @@ impl Daemon {
                 agent,
                 op,
             };
-            let kk = self.core.last();
             let ts = self.core.next_ts((wall() * 1000.0) as i64);
-            let out = self.machine(kk).apply(kk + 1, &c.cid, ts, &r);
+            let out = m.apply(kk + 1, &c.cid, ts, &r);
+            (r, out)
+        });
+        if tagged.as_ref().is_none_or(|(_, o)| o.ok()) {
+            if let Some(why) = self.mirror_lie(&tip_tree, &tree, &m)? {
+                self.rejected.insert(k.clone(), tip);
+                let m = json!({"k": "REJECT", "cid": c.cid, "v": c.v, "why": why, "final": true});
+                if from == self.me {
+                    self.on_reject(&m)?;
+                } else {
+                    self.tell(&from, m);
+                }
+                return Ok(false);
+            }
+        }
+        if let Some((r, out)) = tagged {
             if !out.ok() {
                 tree = tip_tree; // the zombie's edits do not land (rule 7)
             }
@@ -1557,6 +1579,54 @@ impl Daemon {
         }
         self.pool.shift_remove(k);
         self.append(&c.msg, &tree, &[], meta, Some((&c.who, c.time)))
+    }
+
+    /// Why the change `base` -> `tree` makes a task file claim what the task
+    /// state `m` does not (status or owner), if it does. Only task files whose
+    /// status or owner the change touches are looked at.
+    fn mirror_lie(&self, base: &str, tree: &str, m: &Machine) -> Res<Option<String>> {
+        let fields = |b: Option<Vec<u8>>| -> Option<(String, String, String)> {
+            let f = clan_sdk::ClanFile::from_bytes(b?).ok()?;
+            let d: serde_yaml::Value =
+                serde_yaml::from_slice(&f.read_entry("shared/data.yaml").ok()?).ok()?;
+            let s = |k: &str| match d.get(k) {
+                Some(serde_yaml::Value::String(s)) => s.trim().to_string(),
+                Some(serde_yaml::Value::Null) | None => String::new(),
+                Some(v) => serde_yaml::to_string(v)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+            };
+            let task = s("task");
+            if task.is_empty() {
+                return None;
+            }
+            let owner = match s("owner").as_str() {
+                "" | "none" | "~" | "null" => "none".to_string(),
+                o => o.to_string(),
+            };
+            Some((task, s("status").to_lowercase(), owner))
+        };
+        for p in self.git.files(base, tree)? {
+            if !p.ends_with(".clan") {
+                continue;
+            }
+            let Some((id, status, owner)) = fields(self.blob(tree, &p)) else {
+                continue;
+            };
+            let before = fields(self.blob(base, &p));
+            if before
+                .as_ref()
+                .is_some_and(|(i, s, o)| *i == id && *s == status && *o == owner)
+            {
+                continue;
+            }
+            let t = m.tasks.get(&id).cloned().unwrap_or_default();
+            if let Some(why) = tasks::mirror_refusal(&p, &id, &status, &owner, &t) {
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
     }
 
     /// Rule 10: a change whose files GitHub would refuse is refused here.
@@ -1611,7 +1681,9 @@ impl Daemon {
                         .take(500)
                         .collect();
                     self.drop_changes(&n, i, &format!("the check failed:\n{text}\n"))?;
-                } else if why.contains("GitHub refuses") {
+                } else if why.contains("GitHub refuses")
+                    || m.get("final").and_then(Value::as_bool) == Some(true)
+                {
                     self.drop_changes(&n, i, why)?;
                 } else {
                     let bump: HashSet<String> = [cid.to_string()].into();
@@ -1967,8 +2039,12 @@ impl Daemon {
                     } else if self.tombs.contains_key(cid)
                         && !self.all_pending().iter().any(|c| c.cid == *cid)
                     {
+                        let why = match self.back_why.get(cid) {
+                            Some(w) => format!("refused: {w}"),
+                            None => "see the clan sync run window".to_string(),
+                        };
                         Some(
-                            json!({"err": format!("{note}\n{cid} was taken back (see the clan sync run window); its edits are still in your folder"), "refused": true, "cid": cid}),
+                            json!({"err": format!("{note}\n{cid} was taken back ({why}); its edits are still in your folder"), "refused": true, "cid": cid}),
                         )
                     } else {
                         None
@@ -2175,7 +2251,7 @@ impl Daemon {
                     .map(String::from)
                     .collect()
             });
-            let (cid, files) = self.submit(
+            let (cid, files, skipped) = self.submit(
                 &seat,
                 &s("msg").ok_or_else(|| err("'msg'"))?,
                 &s("agent").unwrap_or_default(),
@@ -2184,22 +2260,46 @@ impl Daemon {
                 only.as_deref(),
             )?;
             let shown: Vec<&str> = files.iter().take(8).map(String::as_str).collect();
-            let text = format!(
+            let mut text = format!(
                 "submitted {cid} ({}{})",
                 shown.join(", "),
                 if files.len() > 8 { " ..." } else { "" }
             );
+            if !skipped.is_empty() {
+                text = format!("{}\n{text}", super::folders::not_sent(&skipped));
+            }
             if req.get("wait").and_then(Value::as_bool).unwrap_or(false) {
                 self.wait_for(out, W::Change { cid, note: text }, secs);
                 return Ok(None);
             }
             return Ok(Some(text));
         }
+        if cmd == "changed" {
+            return self.changed(&seat).map(Some);
+        }
+        let theirs: Vec<String> = req
+            .get("theirs")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !theirs.is_empty() {
+            return self.take_theirs(&seat, &theirs).map(Some);
+        }
         self.resolve(&seat).map(Some)
     }
 
     /// `task_status` for programs: `{task: {owner, epoch, done, quiet, lease, stale}}`.
     fn task_status_json(&mut self, task: Option<&str>) -> Res<String> {
+        Ok(serde_json::to_string(&self.task_map(task))?)
+    }
+
+    /// The committed task state: `{task: {owner, epoch, done, quiet, lease, stale}}`.
+    fn task_map(&mut self, task: Option<&str>) -> serde_json::Map<String, Value> {
         let k = self.core.commit;
         let m = self.machine(k);
         let last_ts = self.core.log.get(k).map(|e| e.ts).unwrap_or(0);
@@ -2211,11 +2311,11 @@ impl Daemon {
             let quiet = (last_ts - t.act) / 1000;
             all.insert(
                 name.clone(),
-                json!({"owner": t.owner, "epoch": t.epoch, "done": t.done, "quiet": quiet, "lease": t.lease,
+                json!({"owner": t.owner, "epoch": t.epoch, "done": t.done, "quiet": quiet, "lease": t.lease, "act": t.act,
                        "stale": t.owner.is_some() && !t.done && quiet >= t.lease}),
             );
         }
-        Ok(serde_json::to_string(&all)?)
+        all
     }
 
     fn task_status(&mut self, task: Option<&str>) -> Res<String> {
@@ -2461,6 +2561,13 @@ impl Daemon {
             .as_ref()
             .map(|v| v.lease.clone())
             .unwrap_or_default();
+        // the committed task state, for clan task list, clan next and clan
+        // board (the log decides; task files only mirror it)
+        let tasks = if self.main.is_some() {
+            Value::Object(self.task_map(None))
+        } else {
+            Value::Null
+        };
         let m = &self.folders[""];
         self.h.save(
             "status.json",
@@ -2474,6 +2581,7 @@ impl Daemon {
                 "members": self.members.iter().map(|x| x.0.clone()).collect::<Vec<_>>(),
                 "restored": self.core.restored && !self.core.synced,
                 "pending": open(m), "blocked": m.blocked, "seats": seats, "lat": self.lat,
+                "tasks": tasks, "tasks_commit": self.core.commit,
                 "git_age": if self.last_git > 0.0 { json!((now - self.last_git).round() as i64) } else { Value::Null },
             }),
         )?;
@@ -2714,6 +2822,7 @@ impl Daemon {
     fn main_loop(&mut self) -> Res<()> {
         let mut dialing: HashSet<String> = HashSet::new();
         let mut last_status = 0.0f64;
+        let mut status_commit = usize::MAX;
         let mut last_tick = self.now();
         while !self.stop {
             let now = self.now();
@@ -2757,13 +2866,16 @@ impl Daemon {
                 self.once(format!("lead|{e}"), format!("could not append: {e}"));
             }
             self.resend();
+            // the status (and its task state) first, so a command answered
+            // below reads the state its answer is about
+            if now - last_status > 1.0 || self.core.commit != status_commit {
+                last_status = now;
+                status_commit = self.core.commit;
+                self.write_status(now)?;
+            }
             self.check_waiters();
             if !self.all_pending().is_empty() {
                 self.publish(now)?;
-            }
-            if now - last_status > 1.0 {
-                last_status = now;
-                self.write_status(now)?;
             }
             let t = if self.again && !self.fetching {
                 0.02

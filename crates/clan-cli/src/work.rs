@@ -99,12 +99,17 @@ pub enum TaskCmd {
         #[command(flatten)]
         who: Who,
     },
-    /// Finish a task you hold: record how, mark it done, submit your folder.
+    /// Finish a task you hold: record how, mark it done, send its work.
     Done {
         task: String,
         /// How you did it, and anything surprising.
         #[arg(short = 'm', long = "message", value_name = "HOW")]
         message: String,
+        /// Also send these paths (e.g. a test you added) with the task's
+        /// files. Done sends the task file and the task's files: (all your
+        /// edits if it lists none); other edits stay in your folder.
+        #[arg(long, value_name = "PATH", num_args = 1..)]
+        also: Vec<String>,
         #[command(flatten)]
         who: Who,
     },
@@ -211,7 +216,31 @@ impl Ctx {
         if let Some(p) = extra {
             files.push(p.to_path_buf());
         }
-        clan_sdk::inbox::board(&self.agent, &files, None)
+        #[cfg_attr(not(feature = "sync"), allow(unused_mut))]
+        let mut b = clan_sdk::inbox::board(&self.agent, &files, None);
+        // in a session the log decides who holds what; files only mirror it
+        #[cfg(feature = "sync")]
+        if let Some(c) = &self.live {
+            match c.log_tasks() {
+                Ok(log) => guide::overlay(&mut b, &log),
+                Err(e) => b.warnings.push(format!("could not read the clan log: {e}")),
+            }
+        }
+        b
+    }
+
+    /// `p` (absolute, or relative to the current folder) relative to the
+    /// folder's top, with / separators.
+    #[cfg(feature = "sync")]
+    fn rel(top: &Path, p: &Path) -> String {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let abs = match (abs.parent(), abs.file_name()) {
+            (Some(d), Some(n)) => d.canonicalize().unwrap_or(d.to_path_buf()).join(n),
+            _ => abs,
+        };
+        abs.strip_prefix(top)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| p.to_string_lossy().into_owned())
     }
 
     /// The task called `arg` (an id, or a task file).
@@ -293,24 +322,13 @@ impl Ctx {
                 .top()
                 .canonicalize()
                 .unwrap_or_else(|_| c.top().to_path_buf());
-            let only = only.map(|ps| {
-                ps.iter()
-                    .map(|p| {
-                        let abs = std::path::absolute(p).unwrap_or_else(|_| p.clone());
-                        let abs = match (abs.parent(), abs.file_name()) {
-                            (Some(d), Some(n)) => {
-                                d.canonicalize().unwrap_or(d.to_path_buf()).join(n)
-                            }
-                            _ => abs,
-                        };
-                        abs.strip_prefix(&top)
-                            .map(|r| r.to_string_lossy().replace('\\', "/"))
-                            .unwrap_or_else(|_| p.to_string_lossy().into_owned())
-                    })
-                    .collect()
-            });
+            let only = only.map(|ps| ps.iter().map(|p| Ctx::rel(&top, p)).collect());
             let out = match c.submit(msg, &self.agent, only, task) {
                 Ok(o) => o,
+                // the request may have reached the daemon: not known
+                Err(e) if format!("{e:#}").contains("no answer") => {
+                    return Landing::Unknown(format!("{e:#}"))
+                }
                 Err(e) => return Landing::Error(format!("{e:#}")),
             };
             if let Some(e) = out.get("err").and_then(Value::as_str) {
@@ -330,7 +348,9 @@ impl Ctx {
                 if out.get("unknown").is_some() {
                     return Landing::Unknown(last);
                 }
-                return Landing::Error(last);
+                // the daemon said no (paused folder, markers, secrets ...):
+                // nothing was sent
+                return Landing::Refused(last);
             }
             let ok = out.get("ok").and_then(Value::as_str).unwrap_or("");
             let committed = ok.lines().last().unwrap_or(ok).to_string();
@@ -341,6 +361,26 @@ impl Ctx {
         }
         Landing::Local
     }
+}
+
+/// (status, owner) as a task file itself says them (`none` for nobody).
+fn file_fields(path: &Path) -> (String, String) {
+    let d: serde_yaml::Value = ClanFile::open(path)
+        .ok()
+        .and_then(|c| c.read_entry("shared/data.yaml").ok())
+        .and_then(|b| serde_yaml::from_slice(&b).ok())
+        .unwrap_or(serde_yaml::Value::Null);
+    let s = |k: &str| {
+        d.get(k)
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let owner = match s("owner").as_str() {
+        "" | "none" => "none".to_string(),
+        o => o.to_string(),
+    };
+    (s("status").to_lowercase(), owner)
 }
 
 fn open(path: &Path) -> Result<ClanFile> {
@@ -401,6 +441,56 @@ impl Landing {
             Landing::Landed { commit, .. } => commit.clone(),
             _ => None,
         }
+    }
+
+    /// Why it did not land (empty when it did), without the daemon's own
+    /// `try:` part.
+    fn why(&self) -> String {
+        match self {
+            Landing::Refused(w) | Landing::Unknown(w) | Landing::Error(w) => w
+                .split(" try: ")
+                .next()
+                .unwrap_or(w)
+                .trim_end_matches(['.', ' '])
+                .to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// The command that gets past it: `again` is the step to repeat.
+    fn try_line(&self, again: &str) -> String {
+        let (Landing::Refused(w) | Landing::Unknown(w) | Landing::Error(w)) = self else {
+            return String::new();
+        };
+        if w.contains("clan sync resolve") {
+            format!("clan sync resolve, then again: {again}")
+        } else if matches!(self, Landing::Unknown(_)) {
+            format!("the same command again (it is never done twice): {again}")
+        } else if let Some(t) = w.split(" try: ").nth(1) {
+            t.trim_end_matches(')').to_string()
+        } else if w.contains("not running") {
+            "clan sync run (in its own terminal; ask your human if you may not start it)".into()
+        } else {
+            format!("clan sync status, then again: {again}")
+        }
+    }
+}
+
+/// The answer to a step that did not land: it leads with NOT, says why and
+/// what to run, and never exits 0.
+fn not_landed(task: &str, verb: &str, l: &Landing, again: &str, extra: Vec<String>) -> Report {
+    let mut lines = vec![format!("NOT {verb}: not landed ({})", l.why())];
+    lines.extend(extra);
+    lines.push(format!("try: {}", l.try_line(again)));
+    Report {
+        code: match l.code() {
+            YES => NO,
+            c => c,
+        },
+        task: task.into(),
+        lines,
+        landed: Some(false),
+        ..Default::default()
     }
 }
 
@@ -504,9 +594,14 @@ pub fn task(cmd: TaskCmd, hints: &crate::Hints) -> Result<i32> {
             let r = beat(&ctx, &task, &note)?;
             Ok(emit(&ctx, r, hints))
         }
-        TaskCmd::Done { task, message, who } => {
+        TaskCmd::Done {
+            task,
+            message,
+            also,
+            who,
+        } => {
             let ctx = Ctx::open(&who, true)?;
-            let r = done(&ctx, &task, &message)?;
+            let r = done(&ctx, &task, &message, &also)?;
             Ok(emit(&ctx, r, hints))
         }
         TaskCmd::Release { task, why, who } => {
@@ -696,7 +791,8 @@ fn claim(ctx: &Ctx, arg: &str, lease: Option<i64>) -> Result<Report> {
         None
     };
     let file = task_file(&board, i);
-    if !mine {
+    // the file's own fields, not the log's view of them: it may lag
+    if file_fields(&file) != ("claimed".to_string(), me.to_string()) {
         ctx.set(
             &file,
             json!({"owner": me, "status": "claimed"}),
@@ -722,7 +818,11 @@ fn claim(ctx: &Ctx, arg: &str, lease: Option<i64>) -> Result<Report> {
         ],
         ..Default::default()
     };
-    r = r.with_landing(&landing);
+    r = if epoch.is_some() {
+        mirror_landing(r, &landing)
+    } else {
+        r.with_landing(&landing)
+    };
     Ok(r)
 }
 
@@ -746,6 +846,13 @@ fn beat(ctx: &Ctx, arg: &str, note: &str) -> Result<Report> {
         Some(&[file]),
         epoch.map(|e| (id.as_str(), e, false)),
     );
+    if landing.landed() == Some(false) {
+        let again = format!("clan task beat {id} --note \"{note}\"");
+        let mut r = not_landed(&id, "kept alive", &landing, &again, vec![]);
+        r.lines[0].push_str(": its lease did not start again");
+        r.epoch = epoch;
+        return Ok(r);
+    }
     let r = Report {
         task: id.clone(),
         epoch,
@@ -755,7 +862,91 @@ fn beat(ctx: &Ctx, arg: &str, note: &str) -> Result<Report> {
     Ok(r.with_landing(&landing))
 }
 
-fn done(ctx: &Ctx, arg: &str, how: &str) -> Result<Report> {
+/// Edits `clan task done` leaves behind, with why.
+type Left = Vec<(String, String)>;
+
+/// What `clan task done` sends besides the task file: (paths to send, and
+/// the folder's other edits with why each stays behind). The task's work is
+/// its `files:` (a file, or everything under a folder), plus `also`; with no
+/// `files:`, every edit. Generated files and new binary files stay behind
+/// unless named. Outside a session: nothing (nothing is sent).
+#[cfg_attr(not(feature = "sync"), allow(unused_variables))]
+fn task_work(
+    ctx: &Ctx,
+    t: &clan_sdk::inbox::Task,
+    file: &Path,
+    also: &[String],
+) -> Result<(Vec<PathBuf>, Left)> {
+    #[cfg(feature = "sync")]
+    if let Some(c) = &ctx.live {
+        let top = c
+            .top()
+            .canonicalize()
+            .unwrap_or_else(|_| c.top().to_path_buf());
+        let me = Ctx::rel(&top, file);
+        let norm = |s: &str| {
+            s.trim()
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_string()
+        };
+        let declared: Vec<String> = t
+            .files
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(norm)
+            .filter(|s| !s.is_empty() && s != "none")
+            .collect();
+        let also: Vec<String> = also
+            .iter()
+            .flat_map(|a| a.split(','))
+            .map(|a| norm(&Ctx::rel(&top, Path::new(a.trim()))))
+            .filter(|a| !a.is_empty())
+            .collect();
+        let (send, left) = pick(c.changed()?, &me, &declared, &also, &t.id);
+        return Ok((send.iter().map(|p| top.join(p)).collect(), left));
+    }
+    Ok((vec![], vec![]))
+}
+
+/// Of the folder's edits `changed` (path, why a whole-folder submit leaves
+/// it out), the ones that are the task's work, and the rest with why. The
+/// task file `me` is sent anyway, so it is in neither list.
+#[cfg_attr(not(feature = "sync"), allow(dead_code))]
+fn pick(
+    changed: Vec<(String, Option<String>)>,
+    me: &str,
+    declared: &[String],
+    also: &[String],
+    id: &str,
+) -> (Vec<String>, Left) {
+    let under = |p: &str, d: &str| p == d || p.starts_with(&format!("{d}/"));
+    let (mut send, mut left) = (vec![], vec![]);
+    for (p, junk) in changed {
+        if p == me {
+            continue;
+        }
+        // named (a declared file, or --also): sent, generated or not
+        let named = also.iter().any(|a| under(&p, a)) || declared.contains(&p);
+        let why = if named {
+            None
+        } else if let Some(j) = junk {
+            Some(j)
+        } else if declared.is_empty() || declared.iter().any(|d| under(&p, d)) {
+            None
+        } else {
+            Some(format!("outside {id}'s files"))
+        };
+        match why {
+            None => send.push(p),
+            Some(w) => left.push((p, w)),
+        }
+    }
+    (send, left)
+}
+
+fn done(ctx: &Ctx, arg: &str, how: &str, also: &[String]) -> Result<Report> {
     if how.trim().is_empty() {
         bail!("say how you did it. try: clan task done {arg} -m \"what you built, and anything surprising\"");
     }
@@ -767,25 +958,112 @@ fn done(ctx: &Ctx, arg: &str, how: &str) -> Result<Report> {
         Err(r) => return Ok(r),
     };
     let file = task_file(&board, i);
+    // only the task's work goes with done: the task file, its files, --also
+    let (work, left) = task_work(ctx, t, &file, also)?;
+    #[cfg_attr(not(feature = "sync"), allow(unused_variables))]
+    let before =
+        std::fs::read(&file).with_context(|| format!("could not read {}", file.display()))?;
     ctx.decide(&file, format!("built {id}"), how.trim().to_string())?;
     let mut patch = json!({"status": "done"});
     if t.owner.as_deref() != Some(ctx.agent.as_str()) {
         patch["owner"] = json!(ctx.agent);
     }
     ctx.set(&file, patch, format!("{id} done"), String::new())?;
+    #[cfg_attr(not(feature = "sync"), allow(unused_variables))]
+    let wrote = std::fs::read(&file).unwrap_or_default();
+    let mut send = vec![file.clone()];
+    send.extend(work.iter().cloned());
     let landing = ctx.land(
         &format!("{id}: {}", first_line(how)),
-        None,
+        Some(&send),
         epoch.map(|e| (id.as_str(), e, true)),
     );
+    let sent: Vec<String> = work
+        .iter()
+        .map(|p| p.strip_prefix(&ctx.root).unwrap_or(p).display().to_string())
+        .collect();
+    // The log decides: done only if it says so.
+    #[cfg(feature = "sync")]
+    if ctx.live() {
+        let log = log_task(ctx, &id).ok().flatten();
+        let finished = log
+            .as_ref()
+            .is_some_and(|l| l.done && l.owner.as_deref() == Some(ctx.agent.as_str()));
+        if !finished {
+            let mut extra = vec![];
+            // The file must not claim more than the log: put it back, unless
+            // the change may still land.
+            if !matches!(landing, Landing::Unknown(_)) {
+                let now = std::fs::read(&file).unwrap_or_default();
+                if now == wrote {
+                    crate::write_atomic(&file, &before)?;
+                } else {
+                    let (st, ow) = log.as_ref().map(|l| l.mirror()).unwrap_or(("open", None));
+                    ctx.set(
+                        &file,
+                        json!({"status": st, "owner": ow.unwrap_or_else(|| "none".into())}),
+                        format!("{id} done did not land"),
+                        landing.why(),
+                    )?;
+                }
+                extra.push(format!(
+                    "{id} is still yours, not done; its task file is as before. Your work is still in your folder."
+                ));
+            }
+            let again = format!("clan task done {id} -m \"...\"");
+            let mut r = not_landed(&id, "done", &landing, &again, extra);
+            r.epoch = epoch;
+            return Ok(r);
+        }
+    }
+    let mut lines = vec![format!("{id} is done, by you.")];
+    if !sent.is_empty() {
+        lines.push(format!("sent with it: {}", sent.join(", ")));
+    }
     let r = Report {
         task: id.clone(),
         epoch,
-        lines: vec![format!("{id} is done, by you.")],
+        lines,
         next: vec!["next task: clan next".into()],
         ..Default::default()
     };
-    Ok(r.with_landing(&landing))
+    let mut r = r.with_landing(&landing);
+    let outside: Vec<&str> = left
+        .iter()
+        .filter(|(_, w)| w.starts_with("outside"))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if !outside.is_empty() {
+        r.lines.push(format!(
+            "not sent (outside {id}'s files): {}. Yours to send? clan sync submit --only {} -m \"...\" --wait",
+            outside.join(", "),
+            outside.join(" ")
+        ));
+    }
+    let junk: Vec<String> = left
+        .iter()
+        .filter(|(_, w)| !w.starts_with("outside"))
+        .map(|(p, w)| format!("{p} ({w})"))
+        .collect();
+    if !junk.is_empty() {
+        r.lines.push(format!("not sent: {}", junk.join(", ")));
+    }
+    Ok(r)
+}
+
+/// A step whose log part landed: what its task file's update did.
+fn mirror_landing(mut r: Report, l: &Landing) -> Report {
+    if l.landed() == Some(false) {
+        r.lines.push(format!(
+            "(the task file's copy of this was not sent: {}. Fine: the clan log is what counts; \
+             the file goes with your next submit of it)",
+            l.why()
+        ));
+        r.landed = Some(true);
+        r.next = vec!["clan sync status".into()];
+        return r;
+    }
+    r.with_landing(l)
 }
 
 fn release(ctx: &Ctx, arg: &str, why: &str) -> Result<Report> {
@@ -795,6 +1073,16 @@ fn release(ctx: &Ctx, arg: &str, why: &str) -> Result<Report> {
         Ok(e) => e,
         Err(r) => return Ok(r),
     };
+    // the log first: the file may only say open once the log does
+    #[cfg(feature = "sync")]
+    if let Some(e) = epoch {
+        if let Err(mut no) = log_op(ctx, "release", &id, Some(e), None)? {
+            if let Some(l) = no.lines.first_mut() {
+                *l = format!("NOT released: {l}");
+            }
+            return Ok(no);
+        }
+    }
     let file = task_file(&board, i);
     ctx.set(
         &file,
@@ -802,35 +1090,20 @@ fn release(ctx: &Ctx, arg: &str, why: &str) -> Result<Report> {
         format!("released {id}"),
         one_line(why),
     )?;
-    let landing = ctx.land(
-        &format!("{}: release {id}", ctx.agent),
-        Some(&[file]),
-        epoch.map(|e| (id.as_str(), e, false)),
-    );
-    let mut r = Report {
+    // the epoch has ended: the file's update is plain (it mirrors the log)
+    let landing = ctx.land(&format!("{}: release {id}", ctx.agent), Some(&[file]), None);
+    let r = Report {
         task: id.clone(),
         epoch,
-        lines: vec![],
+        lines: vec![format!("{id} is open again; you no longer hold it.")],
         next: vec!["next task: clan next".into()],
         ..Default::default()
     };
-    #[cfg(feature = "sync")]
-    if let (Some(e), Some(true)) = (epoch, landing.landed()) {
-        if let Err(no) = log_op(ctx, "release", &id, Some(e), None)? {
-            r.lines.push(format!(
-                "{id}: the file says open, but the log release failed:"
-            ));
-            r.lines.extend(no.lines);
-            r.code = no.code;
-            return Ok(r.with_landing(&landing));
-        }
-    }
-    r.lines.push(if landing.landed() == Some(false) {
-        format!("{id} is NOT released.")
+    Ok(if epoch.is_some() {
+        mirror_landing(r, &landing)
     } else {
-        format!("{id} is open again; you no longer hold it.")
-    });
-    Ok(r.with_landing(&landing))
+        r.with_landing(&landing)
+    })
 }
 
 fn takeover(ctx: &Ctx, arg: &str) -> Result<Report> {
@@ -937,7 +1210,11 @@ fn takeover(ctx: &Ctx, arg: &str) -> Result<Report> {
         next: vec![format!("read what {from} left: clan task show {id}")],
         ..Default::default()
     };
-    Ok(r.with_landing(&landing))
+    Ok(if epoch.is_some() {
+        mirror_landing(r, &landing)
+    } else {
+        r.with_landing(&landing)
+    })
 }
 
 fn close(ctx: &Ctx, arg: &str) -> Result<Report> {
@@ -1187,6 +1464,30 @@ fn show(ctx: &Ctx, arg: &str, all: bool) -> Result<i32> {
     }
     #[cfg(feature = "sync")]
     let log = log_task(ctx, &t.id).ok().flatten();
+    // In a session status and owner are the log's (the board is overlaid);
+    // say so when the file's copy lags behind.
+    let mut mirror = None;
+    if ctx.live() {
+        let owner = t.owner.clone().unwrap_or_else(|| "none".into());
+        let file_of = |k: &str| {
+            fields
+                .iter()
+                .find(|(f, _)| f == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let (fs, fo) = (file_of("status"), file_of("owner"));
+        if fs != t.status || (fo != owner && !(fo.is_empty() && owner == "none")) {
+            mirror = Some((fs, fo));
+        }
+        for (k, v) in fields.iter_mut() {
+            if k == "status" {
+                *v = t.status.clone();
+            } else if k == "owner" {
+                *v = owner.clone();
+            }
+        }
+    }
     if ctx.json {
         let steps: Vec<Value> = steps
             .iter()
@@ -1204,6 +1505,9 @@ fn show(ctx: &Ctx, arg: &str, all: bool) -> Result<i32> {
         #[cfg(feature = "sync")]
         if let Some(l) = &log {
             v["log"] = json!({"owner": l.owner, "epoch": l.epoch, "done": l.done, "quiet": l.quiet, "lease": l.lease});
+        }
+        if let Some((fs, fo)) = &mirror {
+            v["file_lags"] = json!({"status": fs, "owner": fo});
         }
         println!("{v}");
         return Ok(YES);
@@ -1228,6 +1532,11 @@ fn show(ctx: &Ctx, arg: &str, all: bool) -> Result<i32> {
             (None, _) => "open".into(),
         };
         println!("log: {holder} (epoch {})", l.epoch);
+    }
+    if let Some((fs, fo)) = &mirror {
+        println!(
+            "(the task file here says {fs}, owner {fo}, not what the log says; the log is what counts)"
+        );
     }
     if !ctx.agent.is_empty() {
         let for_me = if t.owner.as_deref() == Some(ctx.agent.as_str()) && t.status == "claimed" {
@@ -1435,17 +1744,32 @@ pub fn next(who: Who) -> Result<i32> {
         .items
         .iter()
         .filter(|i| {
-            matches!(
-                i.kind,
-                clan_sdk::ItemKind::Message
-                    | clan_sdk::ItemKind::Claimed
-                    | clan_sdk::ItemKind::OwnStale
-            )
+            // in a session, who holds what comes from the log (below), not
+            // from how long a file has gone unchanged here
+            matches!(i.kind, clan_sdk::ItemKind::Message)
+                || (!h.tasks.from_log
+                    && matches!(
+                        i.kind,
+                        clan_sdk::ItemKind::Claimed | clan_sdk::ItemKind::OwnStale
+                    ))
         })
         .count(),
         _ => 0,
     };
+    let own_stale = h
+        .tasks
+        .own_stale
+        .first()
+        .filter(|_| h.tasks.from_log && !setting_up);
     let (cmd, why, code) = match (&step, &me) {
+        (_, Some(_)) if own_stale.is_some() => {
+            let id = own_stale.expect("checked");
+            (
+                format!("clan task beat {id} --note \"what you are doing\""),
+                format!("your claim on {id} went quiet past its lease: others may take it over"),
+                YES,
+            )
+        }
         (_, Some(me)) if news > 0 => (
             format!("clan inbox {me}"),
             format!("{news} new for you (messages, lost or stale claims); read them first"),
@@ -1470,4 +1794,144 @@ pub fn next(who: Who) -> Result<i32> {
         println!("next: {cmd}   ({why})");
     }
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+        list.iter()
+            .map(|(p, j)| (p.to_string(), j.map(String::from)))
+            .collect()
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The trial: done sent the folder's bytecode with the task's work.
+    #[test]
+    fn done_sends_the_tasks_files_not_bytecode_or_other_edits() {
+        let changed = ch(&[
+            ("tasks/T3.clan", None),
+            ("textkit/__init__.py", None),
+            (
+                "textkit/__pycache__/__init__.cpython-312.pyc",
+                Some("generated"),
+            ),
+            ("tests/test_wrap.py", None),
+            ("notes.txt", None),
+        ]);
+        let (send, left) = pick(
+            changed,
+            "tasks/T3.clan",
+            &strs(&["textkit/__init__.py"]),
+            &[],
+            "T3",
+        );
+        assert_eq!(send, strs(&["textkit/__init__.py"]));
+        assert_eq!(
+            left,
+            vec![
+                (
+                    "textkit/__pycache__/__init__.cpython-312.pyc".to_string(),
+                    "generated".to_string()
+                ),
+                (
+                    "tests/test_wrap.py".to_string(),
+                    "outside T3's files".to_string()
+                ),
+                ("notes.txt".to_string(), "outside T3's files".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn also_adds_a_test_and_a_declared_folder_takes_new_files_but_not_junk() {
+        let changed = ch(&[
+            ("calc/parser.py", None),
+            ("calc/new_helper.py", None),
+            ("calc/__pycache__/parser.pyc", Some("generated")),
+            ("calc/logo.png", Some("new binary")),
+            ("tests/test_parser.py", None),
+            ("other.py", None),
+        ]);
+        let (send, left) = pick(
+            changed,
+            "tasks/T9.clan",
+            &strs(&["calc"]),
+            &strs(&["tests/test_parser.py"]),
+            "T9",
+        );
+        assert_eq!(
+            send,
+            strs(&[
+                "calc/parser.py",
+                "calc/new_helper.py",
+                "tests/test_parser.py"
+            ])
+        );
+        let left: Vec<&str> = left.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            left,
+            ["calc/__pycache__/parser.pyc", "calc/logo.png", "other.py"]
+        );
+    }
+
+    #[test]
+    fn a_task_without_files_sends_every_edit_but_junk_and_named_files_always_go() {
+        let changed = ch(&[
+            ("a.py", None),
+            ("b/c.py", None),
+            ("x.pyc", Some("generated")),
+            ("logo.png", Some("new binary")),
+        ]);
+        let (send, left) = pick(changed.clone(), "tasks/T1.clan", &[], &[], "T1");
+        assert_eq!(send, strs(&["a.py", "b/c.py"]));
+        assert_eq!(left.len(), 2);
+        // a binary file the task declares is its work
+        let (send, _) = pick(changed, "tasks/T1.clan", &strs(&["logo.png"]), &[], "T1");
+        assert_eq!(send, strs(&["logo.png"]));
+    }
+
+    #[test]
+    fn a_step_that_did_not_land_leads_with_not_and_never_exits_0() {
+        let paused = Landing::Refused(
+            "PAUSED: a teammate changed the same lines as this seat in: x.pyc. try: clan sync resolve"
+                .into(),
+        );
+        let r = not_landed(
+            "T3",
+            "done",
+            &paused,
+            "clan task done T3 -m \"...\"",
+            vec![],
+        );
+        assert_eq!(r.code, NO);
+        assert_eq!(
+            r.lines[0],
+            "NOT done: not landed (PAUSED: a teammate changed the same lines as this seat in: x.pyc)"
+        );
+        assert_eq!(
+            r.lines.last().unwrap(),
+            "try: clan sync resolve, then again: clan task done T3 -m \"...\""
+        );
+        assert!(r.lines.iter().all(|l| !l.contains("is done")));
+        let unknown = Landing::Unknown("no answer yet: it may still be committed.".into());
+        let r = not_landed(
+            "T3",
+            "done",
+            &unknown,
+            "clan task done T3 -m \"...\"",
+            vec![],
+        );
+        assert_eq!(r.code, UNKNOWN);
+        assert!(
+            r.lines.last().unwrap().contains("never done twice"),
+            "{:?}",
+            r.lines
+        );
+        assert_eq!(r.landed, Some(false));
+    }
 }
