@@ -323,6 +323,38 @@ def main():
             return 'claim, refused second claim, refused early takeover, done, zombie patch refused; ' + lat_line('claim', ms)
         step('tasks: claim / takeover / patch / done with epochs', task_flow)
 
+        def work_loop():
+            """clan task: the whole step per command, across members; says whether it landed."""
+            def run(n, *a):
+                r = subprocess.run([CLAN, *a], cwd=t.dir(n), env=t.env(n), capture_output=True, text=True, timeout=300)
+                return r.returncode, r.stdout + r.stderr
+            code, out = run('b', 'task', 'new', 'W1', 'Work one', '--brief', 'do it', '--agent', 'clan-b')
+            assert code == 0 and 'landed: committed' in out, out
+            t.wait('W1 reaches c', lambda: os.path.exists(os.path.join(t.dir('c'), 'tasks', 'W1.clan')), 30)
+            ps = {n: subprocess.Popen([CLAN, 'task', 'claim', 'W1', '--agent', f'clan-{n}-a'], cwd=t.dir(n), env=t.env(n),
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for n in 'bc'}
+            res = {n: (p.wait(300), p.stdout.read()) for n, p in ps.items()}
+            won = [n for n, (c, _) in res.items() if c == 0]
+            lost = [n for n, (c, _) in res.items() if c == 1]
+            assert len(won) == 1 and len(lost) == 1, res
+            w, l = won[0], lost[0]
+            assert 'is yours' in res[w][1] and 'landed: committed' in res[w][1], res
+            # the loser asks on the task; the winner's beat sends only the task file
+            code, out = run(l, 'msg', f'clan-{w}-a', 'need help?', '--task', 'W1', '--agent', f'clan-{l}-a')
+            assert code == 0 and 'landed' in out, out
+            t.write(w, 'half.txt', 'half done\n')
+            code, out = run(w, 'task', 'beat', 'W1', '--note', 'halfway', '--agent', f'clan-{w}-a')
+            assert code == 0 and 'landed: committed' in out, out
+            t.wait('the beat reaches the other member', lambda: 'halfway' in run(l, 'read', 'data', 'tasks/W1.clan')[1], 30)
+            assert t.read(l, 'half.txt') == '', 'beat must not carry the folder\'s other edits'
+            code, out = run(l, 'task', 'done', 'W1', '-m', 'not mine', '--agent', f'clan-{l}-a')
+            assert code == 1 and 'not yours' in out, out
+            code, out = run(w, 'task', 'done', 'W1', '-m', 'built it', '--agent', f'clan-{w}-a')
+            assert code == 0 and 'landed: committed' in out, out
+            t.wait('the work lands with done', lambda: t.read(l, 'half.txt') == 'half done\n', 30)
+            return f'{w} won the claim race, {l} was told to take another; beat sent only the task file; done landed the work'
+        step('clan task: one command per step, across members', work_loop)
+
         def one_down():
             down = 'c' if t.leader() != 'c' else 'b'
             up = 'b' if down == 'c' else 'c'
