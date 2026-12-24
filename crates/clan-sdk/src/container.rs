@@ -231,6 +231,7 @@ mod tests {
                 priority: None,
                 sha256: None,
             }],
+            extra: Default::default(),
         }
     }
 

@@ -44,6 +44,8 @@ pub struct HumanPayload {
 #[derive(Debug, Clone)]
 pub struct DecisionEntry {
     pub agent_name: String,
+    /// The model the agent ran on, recorded as `model:` when set.
+    pub model: Option<String>,
     pub action: String,
     pub rationale: String,
     pub pinned: bool,
@@ -112,6 +114,7 @@ impl AgentOutput {
                     .as_str()
                     .unwrap_or("unknown")
                     .to_string(),
+                model: v["decision"]["model"].as_str().map(str::to_string),
                 action: v["decision"]["action"].as_str().unwrap_or("").to_string(),
                 rationale: v["decision"]["rationale"]
                     .as_str()
@@ -247,6 +250,7 @@ pub fn pack(
         });
         chain.prepend(Decision {
             agent: d.agent_name,
+            model: d.model,
             version: None,
             action: d.action,
             rationale: d.rationale,
@@ -254,6 +258,7 @@ pub fn pack(
             fields_changed,
             pinned: d.pinned,
             trace_ref: None,
+            extra: Default::default(),
         });
     }
 
@@ -273,6 +278,7 @@ pub fn pack(
                         .join(" | ");
                     chain.prepend(Decision {
                         agent: "human".into(),
+                        model: None,
                         version: None,
                         action: format!(
                             "{} human edit(s) superseded by full-html replacement",
@@ -283,6 +289,7 @@ pub fn pack(
                         fields_changed: Vec::new(),
                         pinned: true,
                         trace_ref: None,
+                        extra: Default::default(),
                     });
                 }
             }
@@ -704,6 +711,7 @@ fn parse_html_frontmatter(
 
     let decision_entry = val.get("decision").map(|d| DecisionEntry {
         agent_name: d["agent"].as_str().unwrap_or("unknown").to_string(),
+        model: d["model"].as_str().map(str::to_string),
         action: d["action"].as_str().unwrap_or("").to_string(),
         rationale: d["rationale"].as_str().unwrap_or("").to_string(),
         pinned: d["pinned"].as_bool().unwrap_or(false),
@@ -1093,6 +1101,7 @@ pub fn patch_decision(
     let delta = format!("appended decision by {}", entry.agent_name);
     chain.prepend(Decision {
         agent: entry.agent_name,
+        model: entry.model,
         version: None,
         action: entry.action,
         rationale: entry.rationale,
@@ -1100,6 +1109,7 @@ pub fn patch_decision(
         fields_changed: Vec::new(),
         pinned: entry.pinned,
         trace_ref: None,
+        extra: Default::default(),
     });
     compress_chain(&mut chain, &CompressionConfig::default(), compressor);
     let new_chain_yaml = chain.to_yaml()?;
@@ -1244,6 +1254,7 @@ fn repack_with_entry_decision(
             let mut chain = DecisionChain::from_yaml(&parent.read_entry(CHAIN_PATH)?)?;
             chain.prepend(Decision {
                 agent: d.agent_name,
+                model: d.model,
                 version: None,
                 action: d.action,
                 rationale: d.rationale,
@@ -1251,6 +1262,7 @@ fn repack_with_entry_decision(
                 fields_changed: d.fields_changed.unwrap_or_default(),
                 pinned: d.pinned,
                 trace_ref: None,
+                extra: Default::default(),
             });
             Some(chain.to_yaml()?)
         }
@@ -1419,6 +1431,7 @@ mod tests {
                 ),
                 entry("human-view", "human/index.html", "human-view", "text/html"),
             ],
+            extra: Default::default(),
         };
         let mut builder = ClanBuilder::new(manifest);
         builder.add_entry("shared/data.yaml", data_yaml.as_bytes().to_vec());
@@ -1462,6 +1475,7 @@ mod tests {
             &parent,
             DecisionEntry {
                 agent_name: "agent7".into(),
+                model: None,
                 action: "reviewed".into(),
                 rationale: "looks good".into(),
                 pinned: true,
@@ -1755,6 +1769,7 @@ mod tests {
             human: None,
             decision: Some(DecisionEntry {
                 agent_name: "agent1".into(),
+                model: None,
                 action: "set total".into(),
                 rationale: "from invoice".into(),
                 pinned: false,
@@ -1840,6 +1855,7 @@ mod tests {
         let parent = test_clan("vendor: Acme\nexisting: keep\n", PERMISSIVE_SCHEMA);
         let decision = Some(DecisionEntry {
             agent_name: "pricing".into(),
+            model: None,
             action: "set total".into(),
             rationale: String::new(),
             pinned: false,

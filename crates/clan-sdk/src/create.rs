@@ -65,6 +65,7 @@ pub fn create(opts: CreateOptions) -> Result<Vec<u8>> {
         merge_policies: None,
         external: vec![],
         files,
+        extra: Default::default(),
     };
 
     let mut builder = ClanBuilder::new(manifest);

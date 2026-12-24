@@ -107,11 +107,12 @@ Current agent-readable document state. Pipeline stage, status, confidence, readi
 Ordered agent decision log. Newest first. SDK applies two-tier compression during packaging — no model dependency.
 
 **Verbatim window**: most recent N entries stored exactly as written (N = `compression_window`, default 5).
-**Compressed tail**: older entries have their `rationale` field compressed in-place using the SDK's YAKE-based NLP pipeline. All other fields (`agent`, `action`, `timestamp`, `fields_changed`, `trace-ref`) always stored verbatim.
+**Compressed tail**: older entries have their `rationale` field compressed in-place using the SDK's YAKE-based NLP pipeline. All other fields (`agent`, `model`, `action`, `timestamp`, `fields_changed`, `trace-ref`) always stored verbatim.
 
 Entry structure:
 ```yaml
 - agent: "agent-name"
+  model: "model-name"            # optional — the model the agent ran on
   action: "what it did"
   rationale: "why"
   timestamp: "ISO 8601"
@@ -226,7 +227,7 @@ Format: a JSON payload, supplied as a file path, `-` for stdin, or an **inline J
 
 **Arrays replace by default** (RFC 7396). To *add* an item to an array key without restating the whole array, pass `--append <key>` (repeatable) — the patch's array is concatenated onto the existing one (the `append` merge policy).
 
-**Attribution is required by default** on `patch-data`: pass `--agent <name> --action "<what changed>"` (optional `--rationale`, `--pinned`). This records one decision whose `fields_changed` is **exactly** the keys you patched. Pass `--no-decision` to opt out (e.g. a private scratch write); a `--no-decision` write adds **no** chain entry. Settling a contested key with attribution records the adjudication in the same step — no separate `patch-decision` needed.
+**Attribution is required by default** on `patch-data`: pass `--agent <name> --action "<what changed>"` (optional `--rationale`, `--pinned`, and `--model <name>`, default `$CLAN_MODEL`, recorded as the entry's `model`). This records one decision whose `fields_changed` is **exactly** the keys you patched. Pass `--no-decision` to opt out (e.g. a private scratch write); a `--no-decision` write adds **no** chain entry. Settling a contested key with attribution records the adjudication in the same step — no separate `patch-decision` needed.
 
 ### `patch-decision`
 Target: `agent/decision-chain.yaml`

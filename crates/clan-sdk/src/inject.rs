@@ -288,6 +288,7 @@ mod tests {
                     "application/yaml",
                 ),
             ],
+            extra: Default::default(),
         };
         let mut builder = ClanBuilder::new(manifest);
         builder.add_entry("spec/agent-guide.md", guide.as_bytes().to_vec());

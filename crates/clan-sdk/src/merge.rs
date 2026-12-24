@@ -439,6 +439,7 @@ pub fn merge(branches: &[ClanFile], opts: MergeOptions) -> Result<MergeOutcome> 
     let agents: Vec<String> = forks.iter().map(|f| f.agent_id.clone()).collect();
     chain.prepend(Decision {
         agent: "clan-merge".into(),
+        model: None,
         version: None,
         action: format!("merged {} branches: {}", branches.len(), agents.join(", ")),
         rationale: format!(
@@ -449,6 +450,7 @@ pub fn merge(branches: &[ClanFile], opts: MergeOptions) -> Result<MergeOutcome> 
         fields_changed: writes.keys().cloned().collect(),
         pinned: false,
         trace_ref: None,
+        extra: Default::default(),
     });
 
     // --- Merged manifest ---
@@ -657,6 +659,7 @@ mod tests {
             &a,
             crate::pack::DecisionEntry {
                 agent_name: "alpha".into(),
+                model: None,
                 action: "researched".into(),
                 rationale: "found things".into(),
                 pinned: false,
@@ -769,6 +772,7 @@ mod tests {
         let (a, b) = forked_pair();
         let entry = |agent: &str, action: &str| crate::pack::DecisionEntry {
             agent_name: agent.into(),
+            model: None,
             action: action.into(),
             rationale: "r".into(),
             pinned: false,

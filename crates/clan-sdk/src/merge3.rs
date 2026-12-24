@@ -738,6 +738,7 @@ mod tests {
     fn decide(f: &ClanFile, agent: &str, action: &str) -> ClanFile {
         let entry = DecisionEntry {
             agent_name: agent.into(),
+            model: None,
             action: action.into(),
             rationale: "because".into(),
             pinned: false,
@@ -789,6 +790,41 @@ mod tests {
             "merged file must validate"
         );
         assert!(!merged.has_entry(MERGE_REPORT_PATH));
+    }
+
+    #[test]
+    fn decision_models_survive_and_one_decision_stays_one() {
+        let base = root();
+        let with_model = |f: &ClanFile, model: &str| {
+            let entry = DecisionEntry {
+                agent_name: "clan-shrey-a".into(),
+                model: Some(model.into()),
+                action: "built T20".into(),
+                rationale: "because".into(),
+                pinned: false,
+                fields_changed: None,
+            };
+            ClanFile::from_bytes(patch_decision(f, entry, None).unwrap()).unwrap()
+        };
+        // One side records a decision with a model; the other writes data.
+        let ours = with_model(&base, "claude-opus-4-1");
+        let theirs = decide(&base, "sai-b", "asked");
+        let out = merge3(Some(&base), &ours, &theirs).unwrap();
+        let merged = ClanFile::from_bytes(out.bytes).unwrap();
+        let chain: Value = serde_yaml::from_slice(&merged.read_entry(CHAIN_PATH).unwrap()).unwrap();
+        let built: Vec<_> = decisions(&Some(chain))
+            .into_iter()
+            .filter(|d| d["action"].as_str() == Some("built T20"))
+            .collect();
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0]["model"], Value::from("claude-opus-4-1"));
+
+        // The same decision on both sides (one copy synced to the other) is
+        // one entry: the model is part of its content, identical in both.
+        let later = data(&ours, json!({"q": 1}));
+        let both = merge3(Some(&base), &ours, &later).unwrap();
+        let a = actions(&both.bytes);
+        assert_eq!(a.iter().filter(|x| *x == "built T20").count(), 1, "{a:?}");
     }
 
     #[test]

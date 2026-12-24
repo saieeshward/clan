@@ -234,6 +234,12 @@ fn content_checks(clan: &ClanFile, report: &mut ValidationReport) {
                             ));
                         }
                     }
+                    // `model` is optional, but a string when present (spec §7).
+                    if entry.get("model").is_some_and(|v| !v.is_string()) {
+                        report.content.push(format!(
+                            "decision-chain.yaml entry {i}: model must be a string"
+                        ));
+                    }
                 }
             }
         }

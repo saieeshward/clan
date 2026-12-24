@@ -13,6 +13,8 @@ fn clan(args: &[&str]) -> Output {
         // Keep unrelated tests hermetic: never write the first-run marker
         // into the developer's real config dir (see banner tests below).
         .env("CLAN_NO_BANNER", "1")
+        // A developer's own default model must not leak into decisions.
+        .env_remove("CLAN_MODEL")
         .output()
         .expect("failed to run clan binary")
 }
@@ -405,7 +407,9 @@ fn read_agent_skip_guide_omits_guide_body() {
 
 fn clan_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_clan"));
-    cmd.args(args).env("CLAN_NO_BANNER", "1");
+    cmd.args(args)
+        .env("CLAN_NO_BANNER", "1")
+        .env_remove("CLAN_MODEL");
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -2278,4 +2282,149 @@ fn inbox_reports_a_stale_claim() {
     );
     let out = clan(&["inbox", "sai", root, "--lease", "0"]);
     assert!(!out.status.success());
+}
+
+// --- model field on decisions (spec §7) ---
+
+/// The decisions of a file, newest first, as raw YAML.
+fn chain_of(file: &Path) -> Vec<serde_yaml::Value> {
+    let out = clan(&["read", "chain", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let chain: serde_yaml::Value = serde_yaml::from_str(&stdout(&out)).unwrap();
+    chain["decisions"]
+        .as_sequence()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn model_is_recorded_from_flag_or_env_and_omitted_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = create_parent(dir.path());
+    let f = file.to_str().unwrap();
+
+    // Neither --model nor CLAN_MODEL: no model key at all.
+    let out = clan(&[
+        "patch-data",
+        f,
+        "--set",
+        "a=1",
+        "--agent",
+        "shrey",
+        "--action",
+        "set a",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plain = stdout(&clan(&["read", "chain", f]));
+    assert!(
+        !plain.contains("model"),
+        "unset model must be omitted: {plain}"
+    );
+
+    // --model on patch-data.
+    let out = clan(&[
+        "patch-data",
+        f,
+        "--set",
+        "b=2",
+        "--agent",
+        "clan-shrey-a",
+        "--model",
+        "claude-opus-4-1",
+        "--action",
+        "set b",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        chain_of(&file)[0]["model"].as_str(),
+        Some("claude-opus-4-1")
+    );
+
+    // CLAN_MODEL is the default for patch-decision ...
+    let out = clan_env(
+        &[
+            "patch-decision",
+            f,
+            "--agent",
+            "clan-shrey",
+            "--action",
+            "planned",
+            "--rationale",
+            "r",
+        ],
+        &[("CLAN_MODEL", "claude-sonnet-4-5")],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        chain_of(&file)[0]["model"].as_str(),
+        Some("claude-sonnet-4-5")
+    );
+
+    // ... and --model wins over it, on patch-asset too.
+    let asset = dir.path().join("logo.svg");
+    std::fs::write(&asset, "<svg/>").unwrap();
+    let out = clan_env(
+        &[
+            "patch-asset",
+            f,
+            "logo.svg",
+            asset.to_str().unwrap(),
+            "--agent",
+            "clan-sai-b",
+            "--model",
+            "gpt-5",
+            "--action",
+            "logo",
+        ],
+        &[("CLAN_MODEL", "claude-sonnet-4-5")],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let chain = chain_of(&file);
+    assert_eq!(chain[0]["model"].as_str(), Some("gpt-5"));
+    // Earlier entries keep what they had.
+    assert_eq!(chain[1]["model"].as_str(), Some("claude-sonnet-4-5"));
+    assert_eq!(chain[2]["model"].as_str(), Some("claude-opus-4-1"));
+    assert!(chain[3].get("model").is_none());
+
+    // pack-html --agent --model, and pack fills a JSON decision without one.
+    let html = dir.path().join("v.html");
+    std::fs::write(&html, "<!DOCTYPE html><html><body><p>v</p></body></html>").unwrap();
+    let next = dir.path().join("next.clan");
+    let out = clan(&[
+        "pack-html",
+        f,
+        html.to_str().unwrap(),
+        "--output",
+        next.to_str().unwrap(),
+        "--agent",
+        "clan-sai",
+        "--action",
+        "view",
+        "--model",
+        "m-html",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(chain_of(&next)[0]["model"].as_str(), Some("m-html"));
+
+    let json = dir.path().join("out.json");
+    std::fs::write(
+        &json,
+        r#"{"mode":"data-update","structured":{"c":3},"decision":{"agent":"sai","action":"c"}}"#,
+    )
+    .unwrap();
+    let packed = dir.path().join("packed.clan");
+    let out = clan(&[
+        "pack",
+        next.to_str().unwrap(),
+        json.to_str().unwrap(),
+        "--output",
+        packed.to_str().unwrap(),
+        "--model",
+        "m-pack",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(chain_of(&packed)[0]["model"].as_str(), Some("m-pack"));
+
+    let out = clan(&["validate", packed.to_str().unwrap(), "--strict"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
 }

@@ -216,6 +216,10 @@ enum Commands {
         /// Human-readable description of what changed.
         #[arg(long)]
         delta: Option<String>,
+        /// Model the agent ran on, recorded as `model:` on the JSON's decision
+        /// when it names none. Defaults to $CLAN_MODEL.
+        #[arg(long, env = "CLAN_MODEL", value_name = "NAME")]
+        model: Option<String>,
     },
     /// Interactively edit a .clan file's data and UI in your default $EDITOR.
     Edit {
@@ -236,6 +240,10 @@ enum Commands {
         /// already carries a decision, or `--no-decision` is set).
         #[arg(long)]
         agent: Option<String>,
+        /// Model the agent ran on, recorded as `model:` on the decision.
+        /// Defaults to $CLAN_MODEL; omitted when neither is set.
+        #[arg(long, env = "CLAN_MODEL", value_name = "NAME")]
+        model: Option<String>,
         /// Short description of the change (see `--agent`).
         #[arg(long)]
         action: Option<String>,
@@ -283,6 +291,10 @@ enum Commands {
         /// Agent recording this change (required unless `--no-decision`).
         #[arg(long)]
         agent: Option<String>,
+        /// Model the agent ran on, recorded as `model:` on the decision.
+        /// Defaults to $CLAN_MODEL; omitted when neither is set.
+        #[arg(long, env = "CLAN_MODEL", value_name = "NAME")]
+        model: Option<String>,
         /// Short description of the change (required unless `--no-decision`).
         #[arg(long)]
         action: Option<String>,
@@ -311,6 +323,10 @@ enum Commands {
         /// Name of the agent making the decision.
         #[arg(long)]
         agent: String,
+        /// Model the agent ran on, recorded as `model:` on the decision.
+        /// Defaults to $CLAN_MODEL; omitted when neither is set.
+        #[arg(long, env = "CLAN_MODEL", value_name = "NAME")]
+        model: Option<String>,
         /// Short description of the action taken.
         #[arg(long)]
         action: String,
@@ -353,6 +369,10 @@ enum Commands {
         /// Agent recording this asset change (required unless `--no-decision`).
         #[arg(long)]
         agent: Option<String>,
+        /// Model the agent ran on, recorded as `model:` on the decision.
+        /// Defaults to $CLAN_MODEL; omitted when neither is set.
+        #[arg(long, env = "CLAN_MODEL", value_name = "NAME")]
+        model: Option<String>,
         /// Short description of the change (required unless `--no-decision`).
         #[arg(long)]
         action: Option<String>,
@@ -407,6 +427,10 @@ enum Commands {
         /// a separate `clan patch-decision` call (F17). Must be paired with --action.
         #[arg(long)]
         agent: Option<String>,
+        /// Model the agent ran on, recorded as `model:` on the decision.
+        /// Defaults to $CLAN_MODEL; omitted when neither is set.
+        #[arg(long, env = "CLAN_MODEL", value_name = "NAME")]
+        model: Option<String>,
         /// Short description of the view change (F17). Must be paired with --agent.
         #[arg(long)]
         action: Option<String>,
@@ -602,13 +626,15 @@ fn main() -> Result<()> {
             output,
             schema,
             delta,
-        } => cmd_pack(parent, output_json, output, schema, delta, &hints),
+            model,
+        } => cmd_pack(parent, output_json, output, schema, delta, model, &hints),
         Commands::Edit { file } => cmd_edit(file),
         Commands::PatchHtml {
             file,
             html_file,
             delta,
             agent,
+            model,
             action,
             rationale,
             pinned,
@@ -620,6 +646,7 @@ fn main() -> Result<()> {
             html_file,
             delta,
             agent,
+            model,
             action,
             rationale,
             pinned,
@@ -634,6 +661,7 @@ fn main() -> Result<()> {
             set,
             append,
             agent,
+            model,
             action,
             rationale,
             pinned,
@@ -645,6 +673,7 @@ fn main() -> Result<()> {
             set,
             append,
             agent,
+            model,
             action,
             rationale,
             pinned,
@@ -655,10 +684,11 @@ fn main() -> Result<()> {
         Commands::PatchDecision {
             file,
             agent,
+            model,
             action,
             rationale,
             pinned,
-        } => cmd_patch_decision(file, agent, action, rationale, pinned, &hints),
+        } => cmd_patch_decision(file, agent, model, action, rationale, pinned, &hints),
         Commands::PatchState {
             file,
             json_file,
@@ -674,6 +704,7 @@ fn main() -> Result<()> {
             internal_path,
             local_file,
             agent,
+            model,
             action,
             rationale,
             pinned,
@@ -683,6 +714,7 @@ fn main() -> Result<()> {
             internal_path,
             local_file,
             agent,
+            model,
             action,
             rationale,
             pinned,
@@ -701,13 +733,14 @@ fn main() -> Result<()> {
             schema,
             delta,
             agent,
+            model,
             action,
             rationale,
             pinned,
             force,
         } => cmd_pack_html(
-            parent, html_file, output, assets, schema, delta, agent, action, rationale, pinned,
-            force, &hints,
+            parent, html_file, output, assets, schema, delta, agent, model, action, rationale,
+            pinned, force, &hints,
         ),
         Commands::AgentHelp => {
             cmd_agent_help();
@@ -1369,13 +1402,19 @@ fn cmd_pack(
     output: PathBuf,
     schema_path: Option<PathBuf>,
     delta: Option<String>,
+    model: Option<String>,
     hints: &Hints,
 ) -> Result<()> {
     let parent = open(&parent_path)?;
 
     let json = read_source(&output_json)?;
 
-    let agent_output = AgentOutput::from_json(&json).context("failed to parse agent output")?;
+    let mut agent_output = AgentOutput::from_json(&json).context("failed to parse agent output")?;
+    if let Some(d) = agent_output.decision.as_mut() {
+        if d.model.is_none() {
+            d.model = model_name(model);
+        }
+    }
     let schema_override = if let Some(sp) = schema_path {
         Some(
             std::fs::read_to_string(&sp)
@@ -1427,6 +1466,7 @@ fn cmd_pack_html(
     schema_path: Option<PathBuf>,
     delta: Option<String>,
     agent: Option<String>,
+    model: Option<String>,
     action: Option<String>,
     rationale: Option<String>,
     pinned: bool,
@@ -1443,6 +1483,7 @@ fn cmd_pack_html(
     let decision = match (agent, action) {
         (Some(agent_name), Some(act)) => Some(DecisionEntry {
             agent_name,
+            model: model_name(model),
             action: act,
             rationale: rationale.unwrap_or_default(),
             pinned,
@@ -1545,6 +1586,7 @@ fn cmd_patch_html(
     html_file: String,
     delta: Option<String>,
     agent: Option<String>,
+    model: Option<String>,
     action: Option<String>,
     rationale: Option<String>,
     pinned: bool,
@@ -1573,6 +1615,7 @@ fn cmd_patch_html(
     let decision_override = match (agent, action) {
         (Some(agent_name), Some(action)) => Some(DecisionEntry {
             agent_name,
+            model: model_name(model),
             action,
             rationale: rationale.unwrap_or_default(),
             pinned,
@@ -1709,6 +1752,7 @@ patch_action: 'append' | 'prepend' | 'replace' | 'before' | 'after'
       RFC7396 Merge Patch of shared/data.yaml (MUST conform to output-schema.json); keys you omit are KEPT.
       Arrays REPLACE by default — to add an item use --append <key> (repeatable; concatenates instead).
       Attribution is REQUIRED: --agent + --action record the change with exact fields_changed. Use --no-decision to skip.
+      Any command taking --agent also takes --model M (default: $CLAN_MODEL) to record the model you run on.
 3. State: clan patch-state <file> <json|-|inline> [--set key=value]   (RFC7396 Merge Patch agent/state.yaml)
 4. Notes: clan patch-context <file> <md> [--append]
 5. History: clan patch-decision <file> --agent X --action Y --rationale Z
@@ -1819,11 +1863,19 @@ fn resolve_json_patch(json_file: &Option<String>, set: &[String]) -> Result<serd
     Ok(patch)
 }
 
+/// `--model` (or $CLAN_MODEL, filled in by clap): blank means not given.
+fn model_name(model: Option<String>) -> Option<String> {
+    model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+}
+
 /// Build the optional decision for a mutating patch, enforcing the F15
 /// attribution requirement unless `--no-decision` is set. `fields_changed` is
 /// the exact set of merge-patch keys.
 fn decision_for_patch(
     agent: Option<String>,
+    model: Option<String>,
     action: Option<String>,
     rationale: Option<String>,
     pinned: bool,
@@ -1836,6 +1888,7 @@ fn decision_for_patch(
     match (agent, action) {
         (Some(agent_name), Some(action)) => Ok(Some(DecisionEntry {
             agent_name,
+            model: model_name(model),
             action,
             rationale: rationale.unwrap_or_default(),
             pinned,
@@ -1861,6 +1914,7 @@ fn cmd_patch_data(
     set: Vec<String>,
     append: Vec<String>,
     agent: Option<String>,
+    model: Option<String>,
     action: Option<String>,
     rationale: Option<String>,
     pinned: bool,
@@ -1890,7 +1944,7 @@ fn cmd_patch_data(
         let decision = if clan.manifest().fork.is_some() {
             None
         } else {
-            decision_for_patch(agent, action, rationale, pinned, no_decision, &patch)?
+            decision_for_patch(agent, model, action, rationale, pinned, no_decision, &patch)?
         };
         decision_recorded = decision.is_some();
         let opts = clan_sdk::pack::PatchDataOptions {
@@ -1955,6 +2009,7 @@ fn cmd_patch_schema(file: PathBuf, schema_file: String) -> Result<()> {
 fn cmd_patch_decision(
     file: PathBuf,
     agent: String,
+    model: Option<String>,
     action: String,
     rationale: String,
     pinned: bool,
@@ -1965,6 +2020,7 @@ fn cmd_patch_decision(
 
     let entry = DecisionEntry {
         agent_name: agent,
+        model: model_name(model),
         action,
         rationale,
         pinned,
@@ -2008,6 +2064,7 @@ fn cmd_patch_asset(
     internal_path: String,
     local_file: PathBuf,
     agent: Option<String>,
+    model: Option<String>,
     action: Option<String>,
     rationale: Option<String>,
     pinned: bool,
@@ -2021,6 +2078,7 @@ fn cmd_patch_asset(
     // fields change, so fields_changed is empty). --no-decision opts out.
     let decision = decision_for_patch(
         agent,
+        model,
         action,
         rationale,
         pinned,

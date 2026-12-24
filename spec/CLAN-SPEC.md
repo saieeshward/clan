@@ -362,6 +362,7 @@ An ordered list of every agent decision. Newer entries are at the top. Older ent
 ```yaml
 decisions:
   - agent: "extractor-v2"
+    model: "claude-opus-4-1"            # optional: the model the agent ran on
     version: "2.1.4"
     action: "extracted invoice fields"
     rationale: "Used document structure analysis. Confidence 0.94 across
@@ -376,10 +377,12 @@ decisions:
       content-hash: "sha256:a3f4b2c1d9e8f7a6b5c4d3e2f1a0b9c8"
 ```
 
+**`model`** (optional, string): the model the agent ran on. Every CLI command that records a decision with `--agent` accepts `--model NAME`, defaulting to the environment variable `CLAN_MODEL`; when neither is set the field is omitted, so files written without it are byte-for-byte unchanged. Readers MUST accept entries without it. A decision's `model` is written once, when the decision is recorded, and never changes, so it is simply part of the entry: `clan merge3` (Section 24.5), which identifies an entry without an `id` by its full content, treats two copies of one decision alike because both carry the same `model`. `clan inbox` (Section 24.6) identifies a decision by agent, action and rationale only, so the model is not news on its own. Fields a reader does not know (such as an `id` added by a newer writer) MUST be kept when a chain is rewritten.
+
 **Compression model**: Two tiers, applied when a new decision is added during packaging.
 
 - **Verbatim window** (most recent `compression_window` entries, default N=5): stored exactly as written. Current agents always receive full-fidelity recent history.
-- **Compressed tail** (all entries beyond N): rationale field compressed in-place using the SDK's NLP pipeline (see below). All other fields — `agent`, `action`, `timestamp`, `fields_changed`, `trace-ref` — are always stored verbatim.
+- **Compressed tail** (all entries beyond N): rationale field compressed in-place using the SDK's NLP pipeline (see below). All other fields — `agent`, `model`, `action`, `timestamp`, `fields_changed`, `trace-ref` — are always stored verbatim.
 
 **Short-circuit rule**: if an entry's rationale is already at or under `compression_char_budget` (default 280 characters), it is stored verbatim regardless of position. No compression is applied to entries that don't need it.
 

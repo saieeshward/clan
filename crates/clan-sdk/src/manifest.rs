@@ -48,6 +48,12 @@ pub struct Manifest {
     pub external: Vec<ExternalRef>,
 
     pub files: Vec<FileEntry>,
+
+    /// Fields this SDK does not know, such as `document_id` from newer
+    /// writers. Kept as they are, so rewriting a manifest never drops them
+    /// (a dropped key would also delete it in a later three-way merge).
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_yaml::Value>,
 }
 
 /// Lineage block — records the parent CLAN file (spec §12).
@@ -325,6 +331,17 @@ mod tests {
     }
 
     #[test]
+    fn unknown_fields_survive_a_rewrite() {
+        let src =
+            b"clan_version: 1\nclan_version_minor: 2\nid: 550e8400-e29b-41d4-a716-446655440000\n\
+document_id: doc-1\ntitle: T\ncreated_at: x\nupdated_at: x\nfiles: []\n";
+        let m = Manifest::from_yaml(src).unwrap();
+        assert_eq!(m.extra["document_id"], serde_yaml::Value::from("doc-1"));
+        let out = String::from_utf8(m.to_yaml().unwrap()).unwrap();
+        assert!(out.contains("document_id: doc-1"), "{out}");
+    }
+
+    #[test]
     fn roundtrip_yaml() {
         let m = Manifest {
             clan_version: 1,
@@ -347,6 +364,7 @@ mod tests {
                 priority: None,
                 sha256: Some("sha256:abc".into()),
             }],
+            extra: Default::default(),
         };
         let bytes = m.to_yaml().unwrap();
         let back = Manifest::from_yaml(&bytes).unwrap();
