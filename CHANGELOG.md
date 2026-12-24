@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Template views** — `clan render --template <name> FILE...` writes a live
+  view into each file once (spec §23): `{{clan.title}}`/`{{clan.brief}}` are
+  filled at render time, other `{{key}}` bindings and the page's script are
+  filled by the viewer from the current data and decision chain. Re-running
+  on an up-to-date file writes nothing. Built-in `task` template; a repository
+  adds or replaces templates in `.clan/templates/<name>.html`.
+  `clan create --template <name>` starts a file with one.
+- **`clan board [DIR]`** — one page over every task file: status, owner, who
+  built and finished each task, wait and work times, per-person counts, and
+  what needs a look (spec §24.7). A deterministic snapshot, written to
+  `.git/clan/board.clan` by default so it is never committed.
+- **`--model NAME`** (default `$CLAN_MODEL`) on every command that records a
+  decision with `--agent`; recorded as the decision's optional `model`.
+- **Clan agents** naming: `clan-<person>` (lead), `clan-<person>-<letter>`
+  (workers), `<person>` (the person); older `claude-<person>` and
+  `<person>-<letter>` ids map to the same person.
 - **`clan merge3`** — three-way merge of two concurrent edits of the same
   `.clan` file (spec §24.5). Data merges key by key, decision logs are unioned,
   and a value both sides changed keeps ours and is recorded in
@@ -47,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that its claim is stale and to land progress or run `tasks/beat.sh`.
   `--wait` also wakes when a claim's lease runs out, without any file
   changing.
+
+### Changed
+
+- The viewer injects `window.__CLAN__ = {data, decisions}` (was `{data}`), and
+  never writes a rendered snapshot over a template view.
+- Manifests and decision entries keep fields this version does not know (for
+  example `document_id` and decision `id` from newer writers) when rewritten.
 
 ## [1.1.5] - 2026-06-13
 
