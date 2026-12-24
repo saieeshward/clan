@@ -129,7 +129,7 @@ pub fn nlp_compress(action: &str, rationale: &str, char_budget: usize) -> String
         .collect::<Vec<_>>()
         .join(" ");
 
-    truncate_chars(&result, char_budget.max(used.min(char_budget) + 0))
+    truncate_chars(&result, char_budget.max(used.min(char_budget)))
 }
 
 /// Score a sentence: keyword overlap normalised by length, plus position,

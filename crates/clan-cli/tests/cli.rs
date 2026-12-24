@@ -1333,7 +1333,7 @@ fn all_agents_agree_produces_no_conflict() {
 #[test]
 fn multi_key_adjudication_decrements_incrementally() {
     let dir = tempfile::tempdir().unwrap();
-    let merged = forked_merged(dir.path()); // findings=append, status=last-write → 1 conflict
+    let _merged = forked_merged(dir.path()); // findings=append, status=last-write → 1 conflict
 
     // Add a second contested key via a fresh fork/merge with two keys conflicting.
     // Instead, create a separate merge with 2 contested keys.

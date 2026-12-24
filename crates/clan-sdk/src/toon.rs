@@ -273,7 +273,7 @@ fn parse_seq_items(lines: &[(usize, &str)], idx: &mut usize, depth: usize) -> Op
         if spaces > indent {
             return None;
         }
-        let next_is_deeper = lines.get(*idx + 1).map_or(false, |(s, _)| *s > indent);
+        let next_is_deeper = lines.get(*idx + 1).is_some_and(|(s, _)| *s > indent);
         if let Some(("", n, fields)) = columnar_header(line) {
             // Nested key-less columnar table item: "[n] @f1 f2" + value rows.
             if let Some(m) = current.take() {
@@ -616,7 +616,7 @@ line_items:
             toon.contains("rows [3] @cat id val"),
             "columnar header missing: {toon}"
         );
-        let back: serde_json::Value = serde_json::to_value(&parse_toon(&toon).unwrap()).unwrap();
+        let back: serde_json::Value = serde_json::to_value(parse_toon(&toon).unwrap()).unwrap();
         assert_eq!(back, v);
     }
 
@@ -829,7 +829,7 @@ mod schema_roundtrip_tests {
         });
         let toon = json_to_toon_verified(&schema).expect("schema should be losslessly encodable");
         let recovered: serde_json::Value =
-            serde_json::to_value(&parse_toon(&toon).unwrap()).unwrap();
+            serde_json::to_value(parse_toon(&toon).unwrap()).unwrap();
 
         let before = jsonschema::validator_for(&schema).unwrap();
         let after = jsonschema::validator_for(&recovered).unwrap();
@@ -1186,7 +1186,7 @@ mod adversarial_tests {
             let Some(toon) = assert_claim(&schema) else {
                 continue;
             };
-            let recovered: J = serde_json::to_value(&parse_toon(&toon).unwrap()).unwrap();
+            let recovered: J = serde_json::to_value(parse_toon(&toon).unwrap()).unwrap();
             let Ok(before) = jsonschema::validator_for(&schema) else {
                 continue;
             };

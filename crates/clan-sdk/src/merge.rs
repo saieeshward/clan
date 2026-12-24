@@ -380,7 +380,7 @@ pub fn merge(branches: &[ClanFile], opts: MergeOptions) -> Result<MergeOutcome> 
                 // suggest `append` (F6).
                 let all_prose = writers
                     .iter()
-                    .all(|(_, v)| v.as_str().map_or(false, |s| !s.trim().is_empty()));
+                    .all(|(_, v)| v.as_str().is_some_and(|s| !s.trim().is_empty()));
                 let suggestion = (all_prose && policy != "append").then(|| {
                     format!(
                         "all {} branches wrote prose for '{key}'; they may be complementary — re-run with `--policy {key}=append` to keep every branch's text",
@@ -1045,7 +1045,7 @@ mod tests {
         })
         .unwrap();
         let parent = ClanFile::from_bytes(bytes).unwrap();
-        assert!(parent.manifest().view.as_ref().map_or(false, |v| v.present));
+        assert!(parent.manifest().view.as_ref().is_some_and(|v| v.present));
 
         let branches = fork(&parent, &["x".into(), "y".into()]).unwrap();
         let x = ClanFile::from_bytes(branches[0].1.clone()).unwrap();

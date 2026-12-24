@@ -103,17 +103,15 @@ pub fn validate(clan: &ClanFile) -> ValidationReport {
     // --- Integrity: SHA-256 verification ---
     for entry in &m.files {
         if let Some(expected) = &entry.sha256 {
-            match clan.read_entry(&entry.path) {
-                Ok(bytes) => {
-                    if !hash::verify_prefixed(&bytes, expected) {
-                        let actual = hash::sha256_prefixed(&bytes);
-                        report.integrity.push(format!(
-                            "sha256 mismatch for {}: expected {expected}, got {actual}",
-                            entry.path
-                        ));
-                    }
+            // a file that cannot be read was already reported above as missing
+            if let Ok(bytes) = clan.read_entry(&entry.path) {
+                if !hash::verify_prefixed(&bytes, expected) {
+                    let actual = hash::sha256_prefixed(&bytes);
+                    report.integrity.push(format!(
+                        "sha256 mismatch for {}: expected {expected}, got {actual}",
+                        entry.path
+                    ));
                 }
-                Err(_) => {} // already reported above as missing
             }
         }
     }

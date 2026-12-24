@@ -636,6 +636,7 @@ pub fn pack_html_targeted(
 
 /// Parse optional YAML frontmatter from the top of an HTML string.
 /// Returns (mode, structured_data, decision_entry, patch_selector, patch_action, context_handoff, html_without_frontmatter).
+#[allow(clippy::type_complexity)]
 fn parse_html_frontmatter(
     input: &str,
 ) -> (
@@ -701,14 +702,12 @@ fn parse_html_frontmatter(
         .and_then(|v| serde_json::to_value(v).ok())
         .unwrap_or_else(|| Value::Object(Default::default()));
 
-    let decision_entry = val.get("decision").and_then(|d| {
-        Some(DecisionEntry {
-            agent_name: d["agent"].as_str().unwrap_or("unknown").to_string(),
-            action: d["action"].as_str().unwrap_or("").to_string(),
-            rationale: d["rationale"].as_str().unwrap_or("").to_string(),
-            pinned: d["pinned"].as_bool().unwrap_or(false),
-            fields_changed: None,
-        })
+    let decision_entry = val.get("decision").map(|d| DecisionEntry {
+        agent_name: d["agent"].as_str().unwrap_or("unknown").to_string(),
+        action: d["action"].as_str().unwrap_or("").to_string(),
+        rationale: d["rationale"].as_str().unwrap_or("").to_string(),
+        pinned: d["pinned"].as_bool().unwrap_or(false),
+        fields_changed: None,
     });
 
     (
@@ -758,12 +757,12 @@ fn apply_html_patch(existing: &str, payload: &HumanPayload) -> Result<String> {
                     *landed_on.borrow_mut() = Some(describe_element(el));
                 }
                 match action {
-                    "append" => el.append(&html, lol_html::html_content::ContentType::Html),
-                    "prepend" => el.prepend(&html, lol_html::html_content::ContentType::Html),
-                    "replace" => el.replace(&html, lol_html::html_content::ContentType::Html),
-                    "before" => el.before(&html, lol_html::html_content::ContentType::Html),
-                    "after" => el.after(&html, lol_html::html_content::ContentType::Html),
-                    _ => el.append(&html, lol_html::html_content::ContentType::Html),
+                    "append" => el.append(html, lol_html::html_content::ContentType::Html),
+                    "prepend" => el.prepend(html, lol_html::html_content::ContentType::Html),
+                    "replace" => el.replace(html, lol_html::html_content::ContentType::Html),
+                    "before" => el.before(html, lol_html::html_content::ContentType::Html),
+                    "after" => el.after(html, lol_html::html_content::ContentType::Html),
+                    _ => el.append(html, lol_html::html_content::ContentType::Html),
                 }
                 Ok(())
             })],
@@ -877,10 +876,7 @@ fn strip_on_handlers(html: &str) -> String {
             let rest = &bytes[i..];
             if rest.starts_with(b"on")
                 && rest.len() > 2
-                && rest[2..]
-                    .iter()
-                    .next()
-                    .map_or(false, |c| c.is_ascii_alphabetic())
+                && rest.get(2).is_some_and(|c| c.is_ascii_alphabetic())
             {
                 // Skip to end of attribute value.
                 while i < bytes.len() && bytes[i] != b'>' {

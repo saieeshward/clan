@@ -858,6 +858,7 @@ fn extract_binding_keys(html: &str) -> std::collections::HashSet<String> {
     keys
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_create(
     title: String,
     brief: String,
@@ -1539,7 +1540,6 @@ fn check_pack_html_write_path(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn cmd_patch_html(
     file: PathBuf,
     html_file: String,
@@ -1657,7 +1657,7 @@ fn cmd_edit(file: PathBuf) -> Result<()> {
 }
 
 fn cmd_agent_help() {
-    print!("CLAN v{} AGENT PROTOCOL\n", env!("CARGO_PKG_VERSION"));
+    println!("CLAN v{} AGENT PROTOCOL", env!("CARGO_PKG_VERSION"));
     print!(
         r#"Format: ZIP archive (.clan). Mutate ONLY via CLI.
 

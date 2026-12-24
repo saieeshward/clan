@@ -185,6 +185,34 @@ fn toon_schema(schema_raw: &str) -> Option<String> {
 /// kept in the injected TOON view. Older entries lose them as noise.
 const FIELDS_CHANGED_WINDOW: usize = 5;
 
+/// Prune `fields_changed` noise from the decision chain before TOON encoding:
+/// empty lists are always dropped, and entries older than the recent window
+/// drop the list entirely. Affects the injected view only — the chain YAML
+/// inside the archive keeps every field.
+fn prune_chain_for_injection(mut chain: serde_yaml::Value) -> serde_yaml::Value {
+    let key = serde_yaml::Value::String("fields_changed".into());
+    if let Some(decisions) = chain
+        .as_mapping_mut()
+        .and_then(|m| m.get_mut(serde_yaml::Value::String("decisions".into())))
+        .and_then(|d| d.as_sequence_mut())
+    {
+        // Newest-first ordering: index >= window means "old".
+        for (i, decision) in decisions.iter_mut().enumerate() {
+            let Some(map) = decision.as_mapping_mut() else {
+                continue;
+            };
+            let empty = map
+                .get(&key)
+                .and_then(|v| v.as_sequence())
+                .is_some_and(|s| s.is_empty());
+            if empty || i >= FIELDS_CHANGED_WINDOW {
+                map.remove(&key);
+            }
+        }
+    }
+    chain
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,32 +782,4 @@ mod tests {
             }
         }
     }
-}
-
-/// Prune `fields_changed` noise from the decision chain before TOON encoding:
-/// empty lists are always dropped, and entries older than the recent window
-/// drop the list entirely. Affects the injected view only — the chain YAML
-/// inside the archive keeps every field.
-fn prune_chain_for_injection(mut chain: serde_yaml::Value) -> serde_yaml::Value {
-    let key = serde_yaml::Value::String("fields_changed".into());
-    if let Some(decisions) = chain
-        .as_mapping_mut()
-        .and_then(|m| m.get_mut(serde_yaml::Value::String("decisions".into())))
-        .and_then(|d| d.as_sequence_mut())
-    {
-        // Newest-first ordering: index >= window means "old".
-        for (i, decision) in decisions.iter_mut().enumerate() {
-            let Some(map) = decision.as_mapping_mut() else {
-                continue;
-            };
-            let empty = map
-                .get(&key)
-                .and_then(|v| v.as_sequence())
-                .map_or(false, |s| s.is_empty());
-            if empty || i >= FIELDS_CHANGED_WINDOW {
-                map.remove(&key);
-            }
-        }
-    }
-    chain
 }

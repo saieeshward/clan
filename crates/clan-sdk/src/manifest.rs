@@ -304,7 +304,7 @@ pub fn is_uuid_v4(s: &str) -> bool {
         }
     }
     // version nibble (first char of 3rd group) must be '4'
-    let version_ok = parts[2].chars().next() == Some('4');
+    let version_ok = parts[2].starts_with('4');
     // variant nibble (first char of 4th group) must be 8, 9, a, or b
     let variant_ok = matches!(
         parts[3].chars().next().map(|c| c.to_ascii_lowercase()),

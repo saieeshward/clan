@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use clan_sdk::{apply_patch_and_repack, validate, ClanBuilder, ClanFile};
 use serde::{Deserialize, Serialize};
-use tauri::{State, Manager, Emitter};
+use tauri::{Emitter, Manager, State};
 
 // ── File logger (writes to /tmp/clan-debug.log) ──────────────────────────────
 fn log(msg: &str) {
@@ -19,7 +19,9 @@ fn log(msg: &str) {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true).append(true).open("/tmp/clan-debug.log")
+        .create(true)
+        .append(true)
+        .open("/tmp/clan-debug.log")
     {
         let _ = writeln!(f, "[{ts}] {msg}");
     }
@@ -116,7 +118,10 @@ fn do_open_clan(path: String, state: &AppState) -> Result<OpenResult, String> {
     };
 
     // The ClanFile already read the file once; no second disk read needed.
-    *state.current.lock().unwrap() = Some(LoadedClan { path: p.clone(), clan });
+    *state.current.lock().unwrap() = Some(LoadedClan {
+        path: p.clone(),
+        clan,
+    });
 
     Ok(OpenResult {
         path: p.display().to_string(),
@@ -131,25 +136,39 @@ fn get_human_html(state: State<AppState>) -> Result<String, String> {
     log("get_human_html: called");
     let guard = state.current.lock().unwrap();
     let loaded = guard.as_ref().ok_or("no file open")?;
-    let html = loaded.clan.read_entry_string("human/index.html").map_err(|e| e.to_string())?;
+    let html = loaded
+        .clan
+        .read_entry_string("human/index.html")
+        .map_err(|e| e.to_string())?;
     let (resolved, data_json) = if let Ok(bytes) = loaded.clan.read_entry("shared/data.yaml") {
         if let Ok(data) = serde_yaml::from_slice::<serde_yaml::Value>(&bytes) {
             let json = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string());
             (resolve_bindings(&html, &data), json)
-        } else { (html, "{}".to_string()) }
-    } else { (html, "{}".to_string()) };
+        } else {
+            (html, "{}".to_string())
+        }
+    } else {
+        (html, "{}".to_string())
+    };
     // Auto-inject data-adf-id on editable elements that the agent didn't annotate.
     // Must happen before apply_patches so patch lookups find the stable auto IDs.
     let with_ids = auto_inject_adf_ids(&resolved);
     let patched = if loaded.clan.has_entry("human/patches.yaml") {
         if let Ok(yaml) = loaded.clan.read_entry_string("human/patches.yaml") {
             apply_patches(&with_ids, &yaml)
-        } else { with_ids }
-    } else { with_ids };
+        } else {
+            with_ids
+        }
+    } else {
+        with_ids
+    };
 
     // Inject human/styles.css into the document if present.
     // For full HTML docs: inject into <head>. For fragments: prepend a <style> block.
-    let css = loaded.clan.read_entry_string("human/styles.css").unwrap_or_default();
+    let css = loaded
+        .clan
+        .read_entry_string("human/styles.css")
+        .unwrap_or_default();
     let styled_html = inject_styles(&patched, &css);
     let final_html = inject_clan_data(&styled_html, &data_json);
     Ok(final_html)
@@ -172,7 +191,10 @@ fn inject_styles(html: &str, css: &str) -> String {
 }
 
 fn inject_clan_data(html: &str, data_json: &str) -> String {
-    let script_tag = format!("<script>window.__CLAN__ = {{ data: {} }};</script>", data_json);
+    let script_tag = format!(
+        "<script>window.__CLAN__ = {{ data: {} }};</script>",
+        data_json
+    );
     let lower = html.to_lowercase();
     if lower.contains("</head>") {
         html.replacen("</head>", &format!("{}</head>", script_tag), 1)
@@ -186,29 +208,45 @@ fn inject_clan_data(html: &str, data_json: &str) -> String {
 #[tauri::command]
 fn get_data(state: State<AppState>) -> Result<String, String> {
     let guard = state.current.lock().unwrap();
-    guard.as_ref().ok_or("no file open")?.clan
-        .read_entry_string("shared/data.yaml").map_err(|e| e.to_string())
+    guard
+        .as_ref()
+        .ok_or("no file open")?
+        .clan
+        .read_entry_string("shared/data.yaml")
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn get_chain(state: State<AppState>) -> Result<String, String> {
     let guard = state.current.lock().unwrap();
-    guard.as_ref().ok_or("no file open")?.clan
-        .read_entry_string("agent/decision-chain.yaml").map_err(|e| e.to_string())
+    guard
+        .as_ref()
+        .ok_or("no file open")?
+        .clan
+        .read_entry_string("agent/decision-chain.yaml")
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn get_agent_state(state: State<AppState>) -> Result<String, String> {
     let guard = state.current.lock().unwrap();
-    guard.as_ref().ok_or("no file open")?.clan
-        .read_entry_string("agent/state.yaml").map_err(|e| e.to_string())
+    guard
+        .as_ref()
+        .ok_or("no file open")?
+        .clan
+        .read_entry_string("agent/state.yaml")
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn get_context(state: State<AppState>) -> Result<String, String> {
     let guard = state.current.lock().unwrap();
-    guard.as_ref().ok_or("no file open")?.clan
-        .read_entry_string("agent/context.md").map_err(|e| e.to_string())
+    guard
+        .as_ref()
+        .ok_or("no file open")?
+        .clan
+        .read_entry_string("agent/context.md")
+        .map_err(|e| e.to_string())
 }
 
 fn resolve_bindings(html: &str, data: &serde_yaml::Value) -> String {
@@ -239,14 +277,18 @@ fn resolve_key(key: &str, data: &serde_yaml::Value) -> String {
     let mut current = data;
     for part in key.split('.') {
         current = match current {
-            serde_yaml::Value::Mapping(m) => match m.get(serde_yaml::Value::String(part.to_string())) {
-                Some(v) => v,
-                None => return format!("{{{{{key}}}}}"),
-            },
-            serde_yaml::Value::Sequence(s) => match part.parse::<usize>().ok().and_then(|i| s.get(i)) {
-                Some(v) => v,
-                None => return format!("{{{{{key}}}}}"),
-            },
+            serde_yaml::Value::Mapping(m) => {
+                match m.get(serde_yaml::Value::String(part.to_string())) {
+                    Some(v) => v,
+                    None => return format!("{{{{{key}}}}}"),
+                }
+            }
+            serde_yaml::Value::Sequence(s) => {
+                match part.parse::<usize>().ok().and_then(|i| s.get(i)) {
+                    Some(v) => v,
+                    None => return format!("{{{{{key}}}}}"),
+                }
+            }
             _ => return format!("{{{{{key}}}}}"),
         };
     }
@@ -259,9 +301,19 @@ fn resolve_key(key: &str, data: &serde_yaml::Value) -> String {
 }
 
 fn apply_patches(html: &str, patch_yaml: &str) -> String {
-    #[derive(Deserialize)] struct Patches { #[serde(default)] patches: Vec<Patch> }
-    #[derive(Deserialize)] struct Patch { id: String, content: String }
-    let Ok(ps) = serde_yaml::from_str::<Patches>(patch_yaml) else { return html.to_string() };
+    #[derive(Deserialize)]
+    struct Patches {
+        #[serde(default)]
+        patches: Vec<Patch>,
+    }
+    #[derive(Deserialize)]
+    struct Patch {
+        id: String,
+        content: String,
+    }
+    let Ok(ps) = serde_yaml::from_str::<Patches>(patch_yaml) else {
+        return html.to_string();
+    };
     let mut result = html.to_string();
 
     for p in ps.patches {
@@ -283,7 +335,10 @@ fn apply_patches(html: &str, patch_yaml: &str) -> String {
 
         // Find the `>` that closes the opening tag.
         let Some(gt_rel) = result[attr_pos..].find('>') else {
-            log(&format!("apply_patches: id={:?} no closing > for opening tag", p.id));
+            log(&format!(
+                "apply_patches: id={:?} no closing > for opening tag",
+                p.id
+            ));
             continue;
         };
         let content_start = attr_pos + gt_rel + 1;
@@ -291,7 +346,10 @@ fn apply_patches(html: &str, patch_yaml: &str) -> String {
         // Find the matching closing tag, respecting nesting.
         let close_pos = find_closing_tag(&result, content_start, &tag_name);
         let Some(close_pos) = close_pos else {
-            log(&format!("apply_patches: id={:?} tag={tag_name:?} no matching closing tag", p.id));
+            log(&format!(
+                "apply_patches: id={:?} tag={tag_name:?} no matching closing tag",
+                p.id
+            ));
             continue;
         };
 
@@ -330,8 +388,11 @@ fn find_closing_tag(html: &str, from: usize, tag: &str) -> Option<usize> {
         let next_open = slice.find(open_pat.as_str()).and_then(|rel| {
             let after = pos + rel + open_pat.len();
             // Confirm it is really this tag and not a prefix (e.g. <td vs <thead).
-            matches!(lower.as_bytes().get(after), Some(b' ' | b'\t' | b'\n' | b'\r' | b'>') | None)
-                .then_some(pos + rel)
+            matches!(
+                lower.as_bytes().get(after),
+                Some(b' ' | b'\t' | b'\n' | b'\r' | b'>') | None
+            )
+            .then_some(pos + rel)
         });
 
         // Find the next closing tag — require a word boundary after the name
@@ -342,7 +403,10 @@ fn find_closing_tag(html: &str, from: usize, tag: &str) -> Option<usize> {
             while let Some(rel) = slice[search_from..].find(close_pat.as_str()) {
                 let abs = pos + search_from + rel;
                 let after = abs + close_pat.len();
-                if matches!(lower.as_bytes().get(after), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r') | None) {
+                if matches!(
+                    lower.as_bytes().get(after),
+                    Some(b'>' | b' ' | b'\t' | b'\n' | b'\r') | None
+                ) {
                     found = Some(abs);
                     break;
                 }
@@ -401,8 +465,10 @@ fn auto_inject_adf_ids(html: &str) -> String {
     // contains no '<' or '>'); closes can be destroyed (see below), so each
     // carries the pass index it was destroyed in, if any.
     let opens = token_positions(&lower, "<script");
-    let mut closes: Vec<(usize, Option<usize>)> =
-        token_positions(&lower, CLOSE).into_iter().map(|c| (c, None)).collect();
+    let mut closes: Vec<(usize, Option<usize>)> = token_positions(&lower, CLOSE)
+        .into_iter()
+        .map(|c| (c, None))
+        .collect();
 
     // '>' position -> (tag index, per-tag count). At most one injection per '>'.
     let mut injections: std::collections::BTreeMap<usize, (usize, usize)> =
@@ -414,7 +480,9 @@ fn auto_inject_adf_ids(html: &str) -> String {
         let mut pos = 0usize;
         while pos < html.len() {
             // Case-sensitive match on the original string, like the old code.
-            let Some(rel) = html[pos..].find(pat.as_str()) else { break };
+            let Some(rel) = html[pos..].find(pat.as_str()) else {
+                break;
+            };
             let start = pos + rel;
             let after_name = start + pat.len();
 
@@ -438,7 +506,9 @@ fn auto_inject_adf_ids(html: &str) -> String {
 
             // The `>` ending this opening tag (may sit inside a quoted
             // attribute value; the old code was not quote-aware either).
-            let Some(rel_end) = html[start..].find('>') else { break };
+            let Some(rel_end) = html[start..].find('>') else {
+                break;
+            };
             let gt = start + rel_end;
             let annotated =
                 html[start..=gt].contains("data-adf-id") || injections.contains_key(&gt);
@@ -447,9 +517,7 @@ fn auto_inject_adf_ids(html: &str) -> String {
                 count += 1;
                 // Injecting right before the '>' of a "</script>" splits the
                 // token; later passes must not see it as a script close.
-                if let Some(close) =
-                    closes.iter_mut().find(|(c, _)| c + CLOSE.len() == gt + 1)
-                {
+                if let Some(close) = closes.iter_mut().find(|(c, _)| c + CLOSE.len() == gt + 1) {
                     close.1.get_or_insert(t);
                 }
             }
@@ -479,8 +547,6 @@ fn token_positions(haystack: &str, token: &str) -> Vec<usize> {
     found
 }
 
-
-
 #[tauri::command]
 fn set_edit_mode(active: bool, state: State<AppState>) {
     *state.edit_mode.lock().unwrap() = active;
@@ -497,13 +563,18 @@ fn strip_scripts(html: &str) -> String {
     let mut pos = 0;
     loop {
         match lower[pos..].find("<script") {
-            None => { result.push_str(&html[pos..]); break; }
+            None => {
+                result.push_str(&html[pos..]);
+                break;
+            }
             Some(rel) => {
                 result.push_str(&html[pos..pos + rel]);
                 let after_open = pos + rel;
                 match lower[after_open..].find("</script>") {
                     None => break,
-                    Some(end_rel) => { pos = after_open + end_rel + "</script>".len(); }
+                    Some(end_rel) => {
+                        pos = after_open + end_rel + "</script>".len();
+                    }
                 }
             }
         }
@@ -520,7 +591,9 @@ fn do_snapshot(rendered_html: String, state: &AppState) -> Result<(), String> {
 
     let mut builder = ClanBuilder::new(loaded.clan.manifest().clone());
     for (path, bytes) in loaded.clan.read_all_entries().map_err(|e| e.to_string())? {
-        if path == "manifest.yaml" || path == "human/index.html" { continue; }
+        if path == "manifest.yaml" || path == "human/index.html" {
+            continue;
+        }
         builder.add_entry(path, bytes);
     }
     builder.add_entry("human/index.html", clean.into_bytes());
@@ -535,7 +608,10 @@ fn do_snapshot(rendered_html: String, state: &AppState) -> Result<(), String> {
 static SAVE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn do_save_patch(id: String, content: String, state: &AppState) -> Result<(), String> {
-    log(&format!("save_patch: id={id:?} content={:?}…", content.chars().take(80).collect::<String>()));
+    log(&format!(
+        "save_patch: id={id:?} content={:?}…",
+        content.chars().take(80).collect::<String>()
+    ));
 
     let mut guard = state.current.lock().unwrap();
     let loaded = guard.as_mut().ok_or("no file open")?;
@@ -545,7 +621,11 @@ fn do_save_patch(id: String, content: String, state: &AppState) -> Result<(), St
     // skip-if-unchanged so a blur with no edit never churns the file.
     if let Ok(bytes) = loaded.clan.read_entry("human/patches.yaml") {
         if let Ok(existing) = clan_sdk::Patches::from_yaml(&bytes) {
-            if existing.patches.iter().any(|p| p.id == id && p.content == content) {
+            if existing
+                .patches
+                .iter()
+                .any(|p| p.id == id && p.content == content)
+            {
                 log(&format!("save_patch: no-op (id={id:?} unchanged), skipped"));
                 return Ok(());
             }
@@ -567,12 +647,12 @@ fn do_save_patch(id: String, content: String, state: &AppState) -> Result<(), St
 
 #[tauri::command]
 fn save_patch(id: String, content: String, state: State<AppState>) -> Result<(), String> {
-    do_save_patch(id, content, &*state)
+    do_save_patch(id, content, &state)
 }
 
 #[tauri::command]
 fn save_snapshot(html: String, state: State<AppState>) -> Result<(), String> {
-    do_snapshot(html, &*state)
+    do_snapshot(html, &state)
 }
 
 fn main() {
@@ -584,7 +664,10 @@ fn main() {
     // rendering working everywhere. Only set these if the user hasn't overridden them.
     #[cfg(target_os = "linux")]
     {
-        for key in ["WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE"] {
+        for key in [
+            "WEBKIT_DISABLE_DMABUF_RENDERER",
+            "WEBKIT_DISABLE_COMPOSITING_MODE",
+        ] {
             if std::env::var_os(key).is_none() {
                 std::env::set_var(key, "1");
             }
@@ -611,7 +694,7 @@ fn main() {
         .register_uri_scheme_protocol("clan", |app, request| {
             let uri = request.uri().to_string();
             let state = app.app_handle().state::<AppState>();
-            
+
             if uri.contains("edit-mode") {
                 let mode = *state.edit_mode.lock().unwrap();
                 let body = if mode { "true" } else { "false" };
@@ -629,7 +712,10 @@ fn main() {
                     .body(html.into_bytes())
                     .unwrap()
             } else {
-                tauri::http::Response::builder().status(404).body(Vec::new()).unwrap()
+                tauri::http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap()
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -640,8 +726,17 @@ fn main() {
             pending_open: Mutex::new(launch_file),
         })
         .invoke_handler(tauri::generate_handler![
-            open_clan, get_human_html, get_data, get_chain, get_agent_state, get_context,
-            save_patch, save_snapshot, set_edit_mode, update_preview_html, take_launch_file
+            open_clan,
+            get_human_html,
+            get_data,
+            get_chain,
+            get_agent_state,
+            get_context,
+            save_patch,
+            save_snapshot,
+            set_edit_mode,
+            update_preview_html,
+            take_launch_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running CLAN Viewer");
@@ -748,12 +843,16 @@ mod tests {
         let (dir, state) = open_temp_clan();
         let path = dir.path().join("test.clan");
 
-        let html = "<html><body><p data-adf-id=\"auto-p-0\">x</p><script>evil()</script></body></html>";
+        let html =
+            "<html><body><p data-adf-id=\"auto-p-0\">x</p><script>evil()</script></body></html>";
         do_snapshot(html.into(), &state).expect("snapshot must save");
 
         let on_disk = ClanFile::open(&path).unwrap();
         let index = on_disk.read_entry_string("human/index.html").unwrap();
-        assert!(index.contains("data-adf-id=\"auto-p-0\""), "snapshot must persist injected ids");
+        assert!(
+            index.contains("data-adf-id=\"auto-p-0\""),
+            "snapshot must persist injected ids"
+        );
         assert!(!index.contains("<script"), "snapshot must strip scripts");
     }
 
@@ -777,7 +876,11 @@ mod tests {
             count_after_first,
             "identical re-save must be skipped (F4)"
         );
-        assert_eq!(after_first, std::fs::read(&path).unwrap(), "file must be byte-identical");
+        assert_eq!(
+            after_first,
+            std::fs::read(&path).unwrap(),
+            "file must be byte-identical"
+        );
 
         // A genuine change still writes.
         do_save_patch("heading-0".into(), "Changed Title".into(), &state).unwrap();
@@ -802,7 +905,10 @@ mod tests {
     fn resolve_bindings_substitutes_keys() {
         let data = yaml("vendor: Acme\nmeta:\n  total: 42\nitems:\n  - first\n  - second\n");
         assert_eq!(
-            resolve_bindings("<p>{{vendor}} owes {{meta.total}} for {{items.1}}</p>", &data),
+            resolve_bindings(
+                "<p>{{vendor}} owes {{meta.total}} for {{items.1}}</p>",
+                &data
+            ),
             "<p>Acme owes 42 for second</p>"
         );
     }
@@ -810,13 +916,19 @@ mod tests {
     #[test]
     fn resolve_bindings_keeps_unknown_keys_verbatim() {
         let data = yaml("vendor: Acme\n");
-        assert_eq!(resolve_bindings("{{nope}} {{vendor}}", &data), "{{nope}} Acme");
+        assert_eq!(
+            resolve_bindings("{{nope}} {{vendor}}", &data),
+            "{{nope}} Acme"
+        );
     }
 
     #[test]
     fn resolve_bindings_preserves_unterminated_braces() {
         let data = yaml("vendor: Acme\n");
-        assert_eq!(resolve_bindings("a {{vendor}} b {{open", &data), "a Acme b {{open");
+        assert_eq!(
+            resolve_bindings("a {{vendor}} b {{open", &data),
+            "a Acme b {{open"
+        );
     }
 
     #[test]
@@ -834,12 +946,24 @@ mod tests {
     fn auto_inject_ids_all_tag_types_in_one_pass() {
         let html = "<h1>A</h1><p>b</p><p>c</p><ul><li>d</li></ul><table><tr><td>e</td><th>f</th></tr></table>";
         let out = auto_inject_adf_ids(html);
-        assert!(out.contains(r#"<h1 data-adf-id="auto-h1-0">A</h1>"#), "{out}");
+        assert!(
+            out.contains(r#"<h1 data-adf-id="auto-h1-0">A</h1>"#),
+            "{out}"
+        );
         assert!(out.contains(r#"<p data-adf-id="auto-p-0">b</p>"#), "{out}");
         assert!(out.contains(r#"<p data-adf-id="auto-p-1">c</p>"#), "{out}");
-        assert!(out.contains(r#"<li data-adf-id="auto-li-0">d</li>"#), "{out}");
-        assert!(out.contains(r#"<td data-adf-id="auto-td-0">e</td>"#), "{out}");
-        assert!(out.contains(r#"<th data-adf-id="auto-th-0">f</th>"#), "{out}");
+        assert!(
+            out.contains(r#"<li data-adf-id="auto-li-0">d</li>"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"<td data-adf-id="auto-td-0">e</td>"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"<th data-adf-id="auto-th-0">f</th>"#),
+            "{out}"
+        );
     }
 
     #[test]
@@ -847,23 +971,39 @@ mod tests {
         let html = r#"<p data-adf-id="mine">keep</p><pre>not a p</pre><p class="x">tag</p>"#;
         let out = auto_inject_adf_ids(html);
         assert!(out.contains(r#"<p data-adf-id="mine">keep</p>"#), "{out}");
-        assert!(out.contains("<pre>not a p</pre>"), "<pre> must not be treated as <p>: {out}");
-        assert!(out.contains(r#"<p class="x" data-adf-id="auto-p-0">tag</p>"#), "{out}");
+        assert!(
+            out.contains("<pre>not a p</pre>"),
+            "<pre> must not be treated as <p>: {out}"
+        );
+        assert!(
+            out.contains(r#"<p class="x" data-adf-id="auto-p-0">tag</p>"#),
+            "{out}"
+        );
     }
 
     #[test]
     fn auto_inject_ids_skips_script_blocks() {
         let html = "<script>const t = `<p>${row}</p>`;</script><p>real</p>";
         let out = auto_inject_adf_ids(html);
-        assert!(out.contains("`<p>${row}</p>`"), "script content must be untouched: {out}");
-        assert!(out.contains(r#"<p data-adf-id="auto-p-0">real</p>"#), "{out}");
+        assert!(
+            out.contains("`<p>${row}</p>`"),
+            "script content must be untouched: {out}"
+        );
+        assert!(
+            out.contains(r#"<p data-adf-id="auto-p-0">real</p>"#),
+            "{out}"
+        );
     }
 
     #[test]
     fn auto_inject_ids_is_stable_and_idempotent() {
         let html = "<p>a</p><p>b</p>";
         let once = auto_inject_adf_ids(html);
-        assert_eq!(once, auto_inject_adf_ids(&once), "second pass must change nothing");
+        assert_eq!(
+            once,
+            auto_inject_adf_ids(&once),
+            "second pass must change nothing"
+        );
         assert_eq!(once, auto_inject_adf_ids(html), "same input, same ids");
     }
 
@@ -885,9 +1025,11 @@ mod tests {
     // `old_impl_panics_on_length_changing_unicode_new_does_not`.
     mod oracle_old_impl {
         pub fn old_auto_inject_adf_ids(html: &str) -> String {
-            const EDITABLE: &[&str] = &["h1","h2","h3","h4","h5","h6","p","li","td","th"];
+            const EDITABLE: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "td", "th"];
             let mut result = html.to_string();
-            for tag in EDITABLE { result = old_inject_ids_for_tag(&result, tag); }
+            for tag in EDITABLE {
+                result = old_inject_ids_for_tag(&result, tag);
+            }
             result
         }
         fn old_inject_ids_for_tag(html: &str, tag: &str) -> String {
@@ -898,20 +1040,38 @@ mod tests {
             let lower = html.to_lowercase();
             while pos < html.len() {
                 if lower[pos..].starts_with("<script") {
-                    let end = lower[pos..].find("</script>").map(|r| pos + r + "</script>".len()).unwrap_or(html.len());
-                    out.push_str(&html[pos..end]); pos = end; continue;
+                    let end = lower[pos..]
+                        .find("</script>")
+                        .map(|r| pos + r + "</script>".len())
+                        .unwrap_or(html.len());
+                    out.push_str(&html[pos..end]);
+                    pos = end;
+                    continue;
                 }
-                let Some(rel) = html[pos..].find(open.as_str()) else { out.push_str(&html[pos..]); break; };
+                let Some(rel) = html[pos..].find(open.as_str()) else {
+                    out.push_str(&html[pos..]);
+                    break;
+                };
                 let tag_start = pos + rel;
                 let after_name = tag_start + open.len();
-                if lower[..tag_start].rfind("<script").map_or(false, |s| lower[s..tag_start].find("</script>").is_none()) {
-                    out.push_str(&html[pos..after_name]); pos = after_name; continue;
+                if lower[..tag_start]
+                    .rfind("<script")
+                    .is_some_and(|s| lower[s..tag_start].find("</script>").is_none())
+                {
+                    out.push_str(&html[pos..after_name]);
+                    pos = after_name;
+                    continue;
                 }
                 let next = html.as_bytes().get(after_name).copied().unwrap_or(0);
                 if !matches!(next, b' ' | b'\t' | b'\n' | b'\r' | b'>') {
-                    out.push_str(&html[pos..after_name]); pos = after_name; continue;
+                    out.push_str(&html[pos..after_name]);
+                    pos = after_name;
+                    continue;
                 }
-                let Some(rel_end) = html[tag_start..].find('>') else { out.push_str(&html[pos..]); break; };
+                let Some(rel_end) = html[tag_start..].find('>') else {
+                    out.push_str(&html[pos..]);
+                    break;
+                };
                 let tag_end = tag_start + rel_end;
                 let tag_src = &html[tag_start..=tag_end];
                 out.push_str(&html[pos..tag_end]);
@@ -1100,20 +1260,76 @@ mod tests {
         // characters whose Unicode lowercase changes byte length (see oracle
         // module comment) — that is the one known acceptable divergence.
         const FRAGMENTS: &[&str] = &[
-            "<p>", "</p>", "<P>", "<p", "p>", "<p ", "<p\n", "<p\t>", "<p/>", "<p />",
-            "<li>", "<Li>", "<li ", "</li>", "<LI>", "<li\n>",
-            "<h1>", "<h1", "<h1x>", "<H1>", "<h2 class=\"a>b\">", "<h6\n class='c'>",
-            "<h3>", "</h3>", "<h10>",
-            "<td>", "<td/>", "<td />", "<th>", "<thead>", "<TD>", "</td>",
-            "<pre>", "</pre>",
-            "<script>", "</script>", "<script src=\"x\">", "<script", "</script",
-            "<SCRIPT>", "</SCRIPT>", "<script b=\"",
-            "data-adf-id=\"x\"", " data-adf-id='y'", "data-adf-idx",
-            "<!-- <p> -->", "<!--", "-->",
-            "text", " ", "\n", "\t", "\"", "'", ">", "<", "/>", "=", "/",
-            "é", "✓", "É", "«»",
-            "title=\"a<p>b\"", "a=\"<script\"", "a=\"</script>\"", "b=\"", "<p a=\"",
-            "<td title=\"a<p>b\">", "<li title=\"<h1>\">",
+            "<p>",
+            "</p>",
+            "<P>",
+            "<p",
+            "p>",
+            "<p ",
+            "<p\n",
+            "<p\t>",
+            "<p/>",
+            "<p />",
+            "<li>",
+            "<Li>",
+            "<li ",
+            "</li>",
+            "<LI>",
+            "<li\n>",
+            "<h1>",
+            "<h1",
+            "<h1x>",
+            "<H1>",
+            "<h2 class=\"a>b\">",
+            "<h6\n class='c'>",
+            "<h3>",
+            "</h3>",
+            "<h10>",
+            "<td>",
+            "<td/>",
+            "<td />",
+            "<th>",
+            "<thead>",
+            "<TD>",
+            "</td>",
+            "<pre>",
+            "</pre>",
+            "<script>",
+            "</script>",
+            "<script src=\"x\">",
+            "<script",
+            "</script",
+            "<SCRIPT>",
+            "</SCRIPT>",
+            "<script b=\"",
+            "data-adf-id=\"x\"",
+            " data-adf-id='y'",
+            "data-adf-idx",
+            "<!-- <p> -->",
+            "<!--",
+            "-->",
+            "text",
+            " ",
+            "\n",
+            "\t",
+            "\"",
+            "'",
+            ">",
+            "<",
+            "/>",
+            "=",
+            "/",
+            "é",
+            "✓",
+            "É",
+            "«»",
+            "title=\"a<p>b\"",
+            "a=\"<script\"",
+            "a=\"</script>\"",
+            "b=\"",
+            "<p a=\"",
+            "<td title=\"a<p>b\">",
+            "<li title=\"<h1>\">",
         ];
 
         let mut state: u64 = 0x5DEECE66D;
@@ -1132,7 +1348,10 @@ mod tests {
             }
             let new = auto_inject_adf_ids(&soup);
             let old = old_auto_inject_adf_ids(&soup);
-            assert_eq!(new, old, "fuzz divergence (round {round}) on soup: {soup:?}");
+            assert_eq!(
+                new, old,
+                "fuzz divergence (round {round}) on soup: {soup:?}"
+            );
         }
     }
 }
