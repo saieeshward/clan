@@ -25,8 +25,8 @@ What exists:
   - adaptive timeouts.
 - chaos.py (random faults and invariants S1-S6, L1-L3), scenarios.py (20 scripted), mixed.py
   (5 agent types) and redteam.py (30 attacks).
-- Current status: 600/600 random runs, 20/20 scenarios and 120/120 mixed runs pass. 26/30
-  red-team attacks pass; the rest are 2 harness artefacts and 2 documented limitations.
+- Current status: 600/600 random runs, 20/20 scenarios and 120/120 mixed runs pass. 29/30
+  red-team attacks pass (spec section 6.2); the other one is a documented limitation.
 
 Always run Python with PYTHONHASHSEED=0. Before changing sim.py, run `python3 chaos.py 50`,
 `python3 scenarios.py` and `python3 redteam.py` to get a baseline, and rerun all three after
@@ -73,8 +73,8 @@ Run from `research/sync-sim/` with `PYTHONHASHSEED=0`. These counts must match b
 | Random chaos | `python3 chaos.py 50`; `python3 fuzz_report.py 100 400`; `python3 fuzz_report.py 1000 1300` | 600/600 seeds pass; about 210 s with two sequencers per 300 runs (v0.1: 20,516); landing under chaos median about 14-17 s, p95 125-135 s |
 | Scripted scenarios | `python3 scenarios.py` | 20/20 pass |
 | Mixed agent types | `python3 mixed.py 30` | 120/120 pass, nothing parked; calm + claims p95 waits: M1 3.3 s, M2 17.6 s, M3 17.3 s, M4 4.6 s, M5 33 s |
-| Red team | `python3 redteam.py` (one: `python3 redteam.py <attack> <seed>`) | 26/30 attacks pass all 8 seeds. The 4 others: `wiped_author_cid_collision` (harness artefact, IDs now 128-bit random), `starvation_slow_author` seed 7 (harness artefact: correct abandon), `leader_git_blackhole_persistent` and `same_new_name_binding` (known limits) |
-| No-fault baseline | see README | median 0.41 s, p95 2.4 s |
+| Red team | `python3 redteam.py` (one: `python3 redteam.py <attack> <seed>`) | 29/30 attacks pass all 8 seeds (spec §6.2). The other, `leader_git_blackhole_persistent`, fails L1-L3 on all 8 seeds: a machine permanently cut off from git (known limit) |
+| No-fault baseline | `python3 no_fault.py 40` | median 0.41 s, p95 2.4 s |
 
 Chaos faults: kills (sometimes with disk wipe), restarts, 2-15 s freezes, peer partitions, full isolation, 10-60% loss with duplication, git down 3-30 s, ambiguous pushes, clock skew, same-function collisions, rename vs. new call, the sequencer killed or frozen at an exact step, a malicious sequencer, forged and replayed patches.
 

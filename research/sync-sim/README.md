@@ -6,6 +6,7 @@ Always run with a fixed hash seed so runs are reproducible:
 
 ```bash
 export PYTHONHASHSEED=0
+python3 no_fault.py 40              # no-fault baseline: landing median and p95 (about 0.4 s and 2.4 s)
 python3 chaos.py 50                 # 50 random chaos runs, prints any invariant failures
 python3 fuzz_report.py 100 400      # 300 runs with aggregate stats (JSON)
 python3 scenarios.py                # 20 scripted, narrated scenarios; logs in logs/
@@ -18,11 +19,13 @@ python3 redteam.py cid_hijack 1     # one attack, one seed, verbose; log in logs
 |---|---|
 | `sim.py` | Protocol v0.2: machines, git refs, lease, sequencer, audit, forward-fix |
 | `chaos.py` | Chaos agent and invariant checker (S1–S6, L1–L3) |
+| `no_fault.py` | No-fault baseline: stock workload, no chaos, pooled landing times |
 | `scenarios.py` | Scripted failures, for example "kill the sequencer right after its push is sent" |
 | `mixed.py` | Heterogeneous agents: fast/small, slow/large, careless, lint bot, slow reactor |
 | `redteam.py` | Adversarial attacks written by an independent red-team pass, plus extra checks (X1–X5, F1–F3) |
 | `fuzz_report.py` | Batch runner with aggregate statistics |
 | `model_agents.py`, `run_models.py` | Real models (Qwen, Haiku, Sonnet, Opus, Codex) as the agents; replies cached in `model_cache.jsonl` |
+| `run_direct.py` | Real models called directly (claude and agy CLIs, local llama-server), one per machine, calm; replies cached in `direct_cache.jsonl` |
 | `redteam_models.py` | Attacks written after watching what the models did |
 | `graph_exp.py` | Graph-aware versus plain claims on a larger codebase (HANDOFF task 13) |
 | `sim_v01.py`, `chaos_v01.py` | v0.1 snapshot and its invariant checker, kept for reference |
