@@ -28,6 +28,7 @@ pub mod render;
 pub mod template;
 pub mod toon;
 pub mod validate;
+pub mod view;
 
 pub use compress::{compress_chain, nlp_compress, CompressionConfig, Compressor};
 pub use container::{ClanBuilder, ClanFile, MANIFEST_PATH};

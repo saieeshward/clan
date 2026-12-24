@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use clan_sdk::view::resolve_bindings;
 use clan_sdk::{apply_patch_and_repack, validate, ClanBuilder, ClanFile};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -133,6 +134,10 @@ fn do_open_clan(path: String, state: &AppState) -> Result<OpenResult, String> {
 
 #[tauri::command]
 fn get_human_html(state: State<AppState>) -> Result<String, String> {
+    do_get_human_html(&state)
+}
+
+fn do_get_human_html(state: &AppState) -> Result<String, String> {
     log("get_human_html: called");
     let guard = state.current.lock().unwrap();
     let loaded = guard.as_ref().ok_or("no file open")?;
@@ -140,16 +145,12 @@ fn get_human_html(state: State<AppState>) -> Result<String, String> {
         .clan
         .read_entry_string("human/index.html")
         .map_err(|e| e.to_string())?;
-    let (resolved, data_json) = if let Ok(bytes) = loaded.clan.read_entry("shared/data.yaml") {
-        if let Ok(data) = serde_yaml::from_slice::<serde_yaml::Value>(&bytes) {
-            let json = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string());
-            (resolve_bindings(&html, &data), json)
-        } else {
-            (html, "{}".to_string())
-        }
-    } else {
-        (html, "{}".to_string())
-    };
+    // Bindings are filled from shared/data.yaml, and the page's script gets
+    // `window.__CLAN__ = {data, decisions}` (spec §8, §23): a template view
+    // draws its timeline from the decision chain.
+    let data = clan_sdk::view::data_of(&loaded.clan);
+    let resolved = resolve_bindings(&html, &data);
+    let clan_json = clan_sdk::view::clan_json(&data, &clan_sdk::view::decisions_of(&loaded.clan));
     // Auto-inject data-adf-id on editable elements that the agent didn't annotate.
     // Must happen before apply_patches so patch lookups find the stable auto IDs.
     let with_ids = auto_inject_adf_ids(&resolved);
@@ -170,7 +171,7 @@ fn get_human_html(state: State<AppState>) -> Result<String, String> {
         .read_entry_string("human/styles.css")
         .unwrap_or_default();
     let styled_html = inject_styles(&patched, &css);
-    let final_html = inject_clan_data(&styled_html, &data_json);
+    let final_html = clan_sdk::view::inject_clan_data(&styled_html, &clan_json);
     Ok(final_html)
 }
 
@@ -187,21 +188,6 @@ fn inject_styles(html: &str, css: &str) -> String {
         format!("{}\n{}", style_tag, html)
     } else {
         format!("{}\n{}", style_tag, html)
-    }
-}
-
-fn inject_clan_data(html: &str, data_json: &str) -> String {
-    let script_tag = format!(
-        "<script>window.__CLAN__ = {{ data: {} }};</script>",
-        data_json
-    );
-    let lower = html.to_lowercase();
-    if lower.contains("</head>") {
-        html.replacen("</head>", &format!("{}</head>", script_tag), 1)
-    } else if lower.contains("<body") {
-        html.replacen("<body", &format!("{}<body", script_tag), 1)
-    } else {
-        format!("{}\n{}", script_tag, html)
     }
 }
 
@@ -247,57 +233,6 @@ fn get_context(state: State<AppState>) -> Result<String, String> {
         .clan
         .read_entry_string("agent/context.md")
         .map_err(|e| e.to_string())
-}
-
-fn resolve_bindings(html: &str, data: &serde_yaml::Value) -> String {
-    // Byte-indexed scan — no Vec<char> allocation over the document.
-    let mut output = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find("{{") {
-        output.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        match after.find("}}") {
-            Some(end) => {
-                let key = after[..end].trim();
-                output.push_str(&resolve_key(key, data));
-                rest = &after[end + 2..];
-            }
-            None => {
-                // Unterminated braces: keep the remainder verbatim.
-                output.push_str(&rest[start..]);
-                return output;
-            }
-        }
-    }
-    output.push_str(rest);
-    output
-}
-
-fn resolve_key(key: &str, data: &serde_yaml::Value) -> String {
-    let mut current = data;
-    for part in key.split('.') {
-        current = match current {
-            serde_yaml::Value::Mapping(m) => {
-                match m.get(serde_yaml::Value::String(part.to_string())) {
-                    Some(v) => v,
-                    None => return format!("{{{{{key}}}}}"),
-                }
-            }
-            serde_yaml::Value::Sequence(s) => {
-                match part.parse::<usize>().ok().and_then(|i| s.get(i)) {
-                    Some(v) => v,
-                    None => return format!("{{{{{key}}}}}"),
-                }
-            }
-            _ => return format!("{{{{{key}}}}}"),
-        };
-    }
-    match current {
-        serde_yaml::Value::String(s) => s.clone(),
-        serde_yaml::Value::Number(n) => n.to_string(),
-        serde_yaml::Value::Bool(b) => b.to_string(),
-        _ => String::new(),
-    }
 }
 
 fn apply_patches(html: &str, patch_yaml: &str) -> String {
@@ -589,6 +524,20 @@ fn do_snapshot(rendered_html: String, state: &AppState) -> Result<(), String> {
     let mut guard = state.current.lock().unwrap();
     let loaded = guard.as_mut().ok_or("no file open")?;
 
+    // A template view is live: its fields and timeline are filled each time
+    // it is shown. Baking the rendered page in would freeze it (and drop its
+    // script), and opening a file must not rewrite it.
+    if loaded
+        .clan
+        .manifest()
+        .view
+        .as_ref()
+        .is_some_and(|v| v.template().is_some())
+    {
+        log("snapshot: skipped (template view)");
+        return Ok(());
+    }
+
     let mut builder = ClanBuilder::new(loaded.clan.manifest().clone());
     for (path, bytes) in loaded.clan.read_all_entries().map_err(|e| e.to_string())? {
         if path == "manifest.yaml" || path == "human/index.html" {
@@ -776,6 +725,69 @@ mod tests {
         let state = empty_state();
         do_open_clan(path.display().to_string(), &state).unwrap();
         (dir, state)
+    }
+
+    /// A task file rendered with the built-in `task` template, opened.
+    fn open_template_clan() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("T01.clan");
+        let bytes = clan_sdk::create(clan_sdk::CreateOptions {
+            title: "T01 Tokenizer".into(),
+            brief: "Split input into tokens.".into(),
+            document_type: None,
+            no_render: true,
+            schema: None,
+        })
+        .unwrap();
+        let clan = ClanFile::from_bytes(bytes).unwrap();
+        let entry = clan_sdk::DecisionEntry {
+            agent_name: "clan-shrey-a".into(),
+            model: Some("claude-opus-4-1".into()),
+            action: "claimed T01".into(),
+            rationale: String::new(),
+            pinned: false,
+            fields_changed: None,
+        };
+        let opts = clan_sdk::pack::PatchDataOptions {
+            append_keys: vec![],
+            decision: Some(entry),
+        };
+        let patch =
+            serde_json::json!({"task": "T01", "status": "claimed", "owner": "clan-shrey-a"});
+        let bytes = clan_sdk::pack::patch_data_with(&clan, &patch, opts, None).unwrap();
+        let clan = ClanFile::from_bytes(bytes).unwrap();
+        let tpl = clan_sdk::template::builtin("task").unwrap();
+        let bytes = clan_sdk::template::apply(&clan, &tpl).unwrap().unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let state = empty_state();
+        do_open_clan(path.display().to_string(), &state).unwrap();
+        (dir, state)
+    }
+
+    #[test]
+    fn template_view_gets_live_fields_and_the_decision_chain() {
+        let (_dir, state) = open_template_clan();
+        let html = do_get_human_html(&state).unwrap();
+        assert!(html.contains(r#"<span class="status" id="status">claimed</span>"#));
+        assert!(html.contains(r#"<span id="owner">clan-shrey-a</span>"#));
+        let marker = "<script>window.__CLAN__ = ";
+        let start = html.find(marker).unwrap() + marker.len();
+        let end = start + html[start..].find(";</script>").unwrap();
+        let clan: serde_json::Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(clan["data"]["task"], "T01");
+        assert_eq!(clan["decisions"][0]["agent"], "clan-shrey-a");
+        assert_eq!(clan["decisions"][0]["model"], "claude-opus-4-1");
+        // Injected ahead of the page's own script.
+        assert!(end < html.find("var C = window.__CLAN__").unwrap());
+    }
+
+    #[test]
+    fn snapshot_never_rewrites_a_template_view() {
+        let (dir, state) = open_template_clan();
+        let path = dir.path().join("T01.clan");
+        let before = std::fs::read(&path).unwrap();
+        do_snapshot("<html><body>baked</body></html>".into(), &state).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before, "file untouched");
     }
 
     // Regression for #10: open_clan must not read the file from disk twice.
