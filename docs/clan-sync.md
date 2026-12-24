@@ -1,6 +1,6 @@
 # clan sync
 
-`clan sync` lets several people and their agents, on different laptops, edit one git repo at the same time. Submitted changes show up in the teammates' folders within a second and land on the branch without pull requests or manual pulls. It is a port of Python clansync (CLAN sync protocol v0.3, `clansync.py` in the clan-sync repo) into the `clan` binary. It speaks the same protocol, so one session can mix members who run `clan sync` with members who run Python clansync.
+`clan sync` lets several people and their agents, on different laptops, edit one git repo at the same time. A submitted change is answered "committed" in about one network round trip when every member is up, and lands on the branch without pull requests or manual pulls. It implements protocol v0.5 (`design/fast-path-v0.5.md` in the clan-sync repo).
 
 This is a test version. Use a throwaway repo.
 
@@ -9,102 +9,89 @@ This is a test version. Use a throwaway repo.
 One binary, nothing else to install besides git:
 
 ```bash
-cargo install --git https://github.com/saieeshward/clan --branch feat/clan-sync clan-cli
+cargo install --git https://github.com/saieeshward/clan --branch feat/clan-sync-v05 clan-cli
 # or, from a clone of this repo:
 cargo install --path crates/clan-cli
 ```
 
 - You need Rust 1.91 or newer (iroh needs it) and git 2.38 or newer.
 - `clan sync` is behind the `sync` cargo feature, which is on by default. `--no-default-features` builds `clan` without it and without iroh.
-- Unlike Python clansync, it needs no uv and no Python. It builds wherever iroh builds, including Intel Macs, where Python clansync has no iroh wheel (not tested there yet).
 
 ## Connect
 
-Everybody clones the same repo. It needs at least one commit, and everybody must be able to push to it without typing a password.
+Everybody clones the same repo. It needs at least one commit on the branch on origin, and everybody must be able to push to it without typing a password.
 
 | First person | Second person |
 |---|---|
 | `clan sync create --name sai` | |
-| `clan sync invite`, then send the ticket privately | |
+| `clan sync run` (leave it running) | |
+| `clan sync invite` in a second terminal, then send the ticket privately | |
 | | `clan sync join <ticket> --name shrey` |
 | Compare the 6-digit code by voice, type `y` | |
-| `clan sync run` | `clan sync run` |
+| | `clan sync run` |
 
-Each window should say `connected to ...` and then `direct` or `relayed` with the round-trip time. Leave it running and work in a second terminal. A ticket made by `clan sync invite` works for a Python clansync joiner, and a Python `clansync invite` ticket works for `clan sync join`.
+`invite` needs the daemon running: the leader adds the new member by writing a new member list to GitHub, and the joiner gets that signed state. Each `run` window should say `connected to ...` and then `direct` or `relayed` with the round-trip time.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `clan sync create --name NAME [--budget N]` | Start a session in this clone. `--budget` is git pushes per minute (default 6, `0` = no limit). |
-| `clan sync invite` | Let one more person in. Keep it open until they have joined. Stop `run` first. |
+| `clan sync create --name NAME [--budget N]` | Start a session in this clone, from where the branch is on origin. `--budget` is git pushes per minute (default 6, `0` = no limit). |
+| `clan sync invite` | Let one more person in. Needs `run`. Keep it open until they have joined. |
 | `clan sync join TICKET --name NAME` | Join, inside your own clone of the same repo. |
-| `clan sync run [--auto SEC] [--check CMD] [--git-only]` | Stay connected and in sync; Ctrl-C hands over and stops. `--auto` submits by itself after SEC quiet seconds. `--check` runs CMD on each change before landing it, which means it runs your teammates' code. `--git-only` makes no peer connections. |
-| `clan sync submit -m MSG [--agent NAME] [--force]` | Send the whole folder's edits as one change. `--force` sends files that look like secrets. |
-| `clan sync status` | Show the session, peers, open changes and pauses. |
+| `clan sync run [--auto SEC] [--check CMD] [--git-only]` | Stay connected and in sync; Ctrl-C hands the lease back and stops. `--auto` submits by itself after SEC quiet seconds. `--check` runs CMD on each change before the leader accepts it, which means it runs your teammates' code. `--git-only` makes no peer connections (everything then commits through GitHub). |
+| `clan sync submit -m MSG [--agent NAME] [--force] [--task T --epoch E [--done]] [--wait]` | Send the whole folder's edits as one change. `--wait` returns once it is committed, with the time it took. `--task`/`--epoch` make it work on a task you hold (a PATCH; with `--done`, a DONE); the edits land only if you still hold the task at that epoch. |
+| `clan sync task claim T [--agent A] [--lease SEC] [--json]` | Claim a task. Exit 0: yours, with its epoch. Exit 2: someone else holds it. |
+| `clan sync task takeover T --epoch E [--agent A]` | Take over a task whose holder has been quiet for its claim lease (default 600 s, measured by the log's timestamps), from epoch E. |
+| `clan sync task beat\|done\|release T --epoch E [--agent A]` | Say you are still on it, that it is done, or give it back. |
+| `clan sync task status [T]` | Who holds what, at which epoch, and for how long they have been quiet. |
+| `clan sync status` | The leader, term, log and commit position, how far GitHub is behind, peers, open changes and pauses. |
 | `clan sync resolve` | Bring a paused folder's conflicts into its files. |
-| `clan sync leave [--force]` | Leave the session; your files are unchanged. `--force` also removes the seats. |
-| `clan sync seat add NAME [--path DIR]` | One more folder (a git worktree) for a local agent, in the same membership and daemon. The default is `<folder>.seats/NAME`. |
-| `clan sync seat list` | List the seats. |
-| `clan sync seat remove NAME [--force]` | Remove a seat. Without `--force` it refuses while the seat has open changes or unsubmitted edits. |
+| `clan sync remove NAME` | Take a member off the member list (it cannot lead or vote any more). |
+| `clan sync leave [--force]` | With `run` running: take yourself off the member list, stop, and clean up. `--force` without `run` only cleans up this clone (a member then runs `remove`); it also removes the seats. |
+| `clan sync refound --name NAME` | If every member is gone for good: start the session again from GitHub's clan log, with you as its only member. Members then join again. |
+| `clan sync seat add NAME [--path DIR]` / `seat list` / `seat remove NAME [--force]` | More folders (git worktrees) for local agents, in the same membership and daemon. |
 
-The output matches Python clansync's, apart from the command name in hints (`clan sync resolve` instead of `clansync resolve`). Agents can rely on these lines:
+Task requests carry a request id (`--rid`; printed by `--json`). A retry with the same id is answered from the log and never done twice. A request whose answer did not come in time says so ("may still be committed"); it is never reported as failed.
 
-- `submit` prints `submitted <member>:<id> (<files>)`.
-- `status` prints `  open: <id> v<n> <msg>`, `  PAUSED on conflicts in ...`, and per seat `    [<seat>] open: ...` and `    [<seat>] PAUSED ...`.
-- The `run` window prints `TAKEN BACK <id> ...` when a change of yours lost a clash, `PAUSED ...` when a teammate's change touches lines you are still editing, and `landed <sha> by <member>/<agent>: <msg>` when a change lands.
+Agents can rely on these lines:
 
-How it behaves is unchanged: a leased sequencer lands changes in order within the push budget, a change that no longer fits is taken back (its edits stay in your folder), and a folder whose unsubmitted edits clash is paused until `resolve`. For `.clan` files, run `clan git-setup` once per clone. Then edits to different keys of one `.clan` merge by themselves, and on a same-key clash `resolve` keeps what already landed and records your value in the file's merge report (`clan read report FILE`).
+- `submit` prints `submitted <member>:<id> (<files>)`, and with `--wait` then `committed <sha> (<ms> ms)` or exits 1 with `refused: ...`.
+- The `run` window prints `committed <sha> by <member>/<agent>: <msg>`, `TAKEN BACK <id> ...` when a change of yours no longer fits, `PAUSED ...` when a teammate's change touches lines you are still editing, and `ALARM: ...` for anything a human should look at.
 
-## Compatibility with Python clansync
+## How it works
 
-Python clansync uses `iroh==2.0.0` (iroh-ffi), which is iroh 1.7.0 with iroh-tickets 1.0.0 inside. `clan sync` uses the same iroh 1.7.x and iroh-tickets 1.x crates.
+- **GitHub is the referee.** `refs/clan/state` is the only ref clan writes. Each push writes a new signed state commit: the lease (term, leader, process nonce), the member list, each member's restore counter, and the tip of the clan log. Every push is a compare-and-swap against the value actually there, even if that value is garbage.
+- **The log** is a chain of commits on top of where the branch was when the session started. `main` (the session's branch) is a fast-forward mirror of it. A commit somebody pushes to `main` directly is imported as a log entry; nothing committed is ever dropped for it.
+- **The leader** holds the lease, turns requests (changes, task operations, member changes) into log entries and sends them to every member. Members store an entry only if it chains onto their log, flush it to disk, and acknowledge with a hash of their log.
+- **Commit.** An entry is committed when every member has acknowledged it (fast: about one round trip), or when GitHub holds it in a state pushed under the leader's lease (slow: one push, as v0.3). Only committed entries are answered. When a member is down, the leader pushes at once instead of waiting.
+- **Safety rules.** A member writes its fence (highest term, and the attempt) to disk before it tries to take the lease; a push that timed out is "unknown", never "failed"; after a restart a member never resumes its lease, and reads GitHub before acknowledging anything; a removed member cannot lead; a clone restored from a backup or copied syncs from a member before taking part, and a copy that runs next to the original is found and stops. If GitHub refuses the clan's pushes or falls too far behind, fast commits stop and the window says `ALARM`.
+- **Durability.** Every git command that writes runs with `core.fsync=committed,reference`; clan's own files are written to a temporary file, flushed (`F_FULLFSYNC` on macOS), renamed, and the directory flushed. Keep `.git/clan-sync` out of backups.
 
-What is the same:
+## v0.3 (Python clansync) is not compatible
 
-- **Transport.** The ALPNs are `clan-sync/1` and `clan-sync-join/1`. There is one bidirectional QUIC stream per link, carrying frames of a 4-byte big-endian length and zlib-compressed JSON (16 MiB maximum). The lower key dials.
-- **Messages.** `SUBMIT`, `TOMB`, `HB`, `HEAD`, `NOTE`, `DRAFT`, `REJECT` and `HELLO`, plus the join exchange (`name`/`proof`, `nonce`, `rev`/`s`, `ok`), all with the same fields.
-- **Signatures.** Ed25519 over `sha256(json.dumps(args, sort_keys=True))`, byte for byte, including Python's `ensure_ascii` escaping. This covers changes, tombs, leases, member lists, sequencer commit trailers and "unreachable" notes. The join proof and the 6-digit code use the same formulas.
-- **Invite tickets.** urlsafe base64 (padded) of zlib of `{"ep": <iroh endpoint ticket>, "k": <secret>, "id": <session id>}`.
-- **Git.** `refs/clan/session`, `refs/clan/lease` and `refs/clan/box/<member>` notes, the `Clan-Sync:` trailer on landed commits, and the local `refs/clan-sync/*` refs.
-- **Files.** `<git common dir>/clan-sync/` with `key.json`, `session.json`, `state.json` (seats included), `status.json`, the `inbox/` request/answer files, and the snapshot indexes.
+v0.5 is a new protocol. It refuses v0.3 by name instead of misbehaving:
 
-What was tested, on one machine over 127.0.0.1 (`crates/clan-cli/tests/sync_e2e.py`):
+- `clan sync run` in a clone that is in a v0.3 session, `clan sync join` with a v0.3 ticket, and `clan sync create` in a repo with a v0.3 session all stop with a message that says so.
+- A v0.5 session leaves a marker in `refs/clan/session`, so Python `clansync create` refuses that repo ("already has a session").
+- The links use new ALPNs (`clan-sync/2`, `clan-sync-join/2`). A v0.3 daemon or joiner that connects is refused with a reason, and the v0.5 window names the member that still runs v0.3.
 
-- **Joins.** Rust invites Rust, Rust invites Python, and Python invites Rust, with the codes matching on both sides.
-- **Daemons.** Two `clan sync run` daemons and one Python daemon link up directly in every direction.
-- **Landing both ways.** The Python daemon held the lease and landed concurrent changes from both Rust members. After it handed over, a Rust daemon landed changes from the Python member.
-- **Clashes and merges.** A same-line clash was taken back or paused and resolved across implementations. Concurrent `.clan` edits to different keys merged with nobody paused. Same-key `.clan` claims paused one side, and `resolve` kept the landed value in both a Python loser and a Rust loser.
-- **Seats** worked alongside both implementations.
-- **Clean history.** Every folder ended equal to `main`, `main` stayed linear, and no log had an `ALARM`.
-
-Differences:
-
-- **Messages and hints** say `clan sync ...` where Python says `clansync ...`.
-- **`.clan` conflicts.** `resolve` calls clan's merge3 directly, so it needs no `merge.clan.driver` setting. Automatic merges of different keys still go through git and need `clan git-setup`, as with Python.
-- **Member-list changes.** Python clansync checks only the newest member list in git against the members it already knows. Say a member is offline while someone joins (list n), and then that newcomer invites someone else (list n+1, signed by the newcomer). On restart, Python rejects n+1 as signed by a non-member, raises an `ALARM`, and from then on ignores that member's leases. The e2e test hit this. `clan sync` instead walks the chain of notes from the list it knows and accepts a list when each step was signed by a member of the one before. It still refuses anything a non-member signed. Python peers are unaffected, but a Python member can still hit the bug. The same walk in `clansync.py`'s `ingest` would fix it there.
-- **Test-only switches** (Rust only): `CLANSYNC_LOCAL`, `CLANSYNC_BIND` and `CLANSYNC_PEERS_FILE`, described below. `CLANSYNC_RELAY_URL` works as in Python.
+What is reused from v0.3: identity keys (`key.json`), signatures, invite tickets (with `"v": 2` added), the join exchange and 6-digit code, iroh transport and framing, changes and their signatures, the take-back and pause handling, `.clan` merges, seats, and the inbox between the CLI and the daemon. Files live in `<git common dir>/clan-sync/` as before; the session is `session2.json` and the fence `fence.json`.
 
 ## Tests
 
 ```bash
-cargo test -p clan-cli                      # unit tests, including the sync ones below
-cargo build -p clan-cli && python3 crates/clan-cli/tests/sync_e2e.py   # about 3 minutes
-E2E_STRACE=1 python3 crates/clan-cli/tests/sync_e2e.py                  # also audit every network call
+cargo test -p clan-cli sync::                                          # unit tests
+cargo build -p clan-cli && python3 crates/clan-cli/tests/sync_e2e.py   # about 4 minutes
+python3 crates/clan-cli/tests/sync_e2e.py --keep "kill -9"            # one step (plus setup); keep the files
 ```
 
-- **Unit tests.** These cover the Python-identical JSON hashing, signatures checked against vectors made with Python iroh, tickets, member lists and the chain walk, join proofs and codes, change validation, the frame codec over a real QUIC stream, lease takeover rules, the push budget, and sequencer ordering. They also cover landing on a bare remote and auditing it back, the take-back-and-pause decision against real git, seat paths, and the `state.json` layout.
-- **End-to-end test.** It needs `uv` with `iroh==2.0.0` already cached; it runs `uv run --script clansync.py` with `UV_OFFLINE=1`. Set `CLANSYNC_PY` to point at another `clansync.py`.
+- **Unit tests** cover the protocol core as a deterministic state machine against an in-memory GitHub with compare-and-swap, stale reads and forged values (each checker trace that maps is a test that fails on the broken behaviour), the task state machine (including an exhaustive check of small task logs), the restore counter and copy detection, durable writes, the state and entry commit formats, and per-ref classification of push results.
+- **The end-to-end test** runs three daemons on one machine, each in its own clone, with a local bare repo as GitHub, and injects: one member down, a 1 s push delay, a foreign push to `main`, a forged `refs/clan/state`, a `pre-receive` hook that refuses the clan's pushes, `kill -9` of the leader mid-flight, a copied folder started as a second process, a removed member coming back, and v0.3 sessions and tickets. It prints the measured latencies.
 
-No test needs the internet. The Rust processes run with `CLANSYNC_LOCAL=1`: no relays, no DNS or pkarr lookup, no port mapping. They find peers through `CLANSYNC_PEERS_FILE`, with lines of `<endpoint id hex> <ip:port>`, and bind with `CLANSYNC_BIND`.
-
-Python clansync runs unmodified. It gets a relay URL and HTTP proxies on a closed localhost port, plus a test-only `sitecustomize` that swaps iroh's n0 preset for its minimal one, so it never looks peers up in DNS. Because it can't look anyone up, the test gives it the highest key so it never dials.
-
-With `E2E_STRACE=1`, the run checks every `connect`/`send` of every process. The Rust processes send nothing beyond this machine. The Python daemon's iroh still probes the LAN router for port mapping (UPnP/NAT-PMP), which can't be turned off from outside `clansync.py`.
+No test needs the internet. The daemons run with `CLANSYNC_LOCAL=1` (no relays, no address lookup, no port mapping), find peers through `CLANSYNC_PEERS_FILE` (lines of `<endpoint id hex> <ip:port>`) and bind with `CLANSYNC_BIND`. `CLANSYNC_LEASE`, `CLANSYNC_RENEW`, `CLANSYNC_MARGIN`, `CLANSYNC_HB`, `CLANSYNC_FAST_WAIT`, `CLANSYNC_LAG_MAX`, `CLANSYNC_LAG_SECS`, `CLANSYNC_PUSH_GAP` and `CLANSYNC_PUSH_EVERY` change the protocol timing (seconds; defaults 90, 20, 10, 2, 1, 500 entries, 300, 60/budget, 20).
 
 ## Not done
 
-- **Untested paths.** The test runs every member on one machine. It doesn't cover two networks, a relayed link, GitHub itself, macOS or Windows. The Windows build compiles only in principle: it uses `cmd /C` for `--check` and skips the PID check.
-- **Swapping implementations in one clone is untested.** For example, stopping `clansync run` and starting `clan sync run` in the same clone, or a Python `clansync submit` talking to a `clan sync run` daemon. The files and inbox protocol are the same, so it should work.
-- **Same protocol gaps as Python clansync.** There are no votes against a sequencer that is alive but ignoring somebody, no removing a member, and no automatic repair of bad commits (it raises an `ALARM` instead). A crashed sequencer is replaced only when its 90-second lease runs out, unless a majority reports it unreachable.
-- **Claims of a dead agent** (claim leases in `clan inbox`) are separate from this port and unchanged.
+- **Untested paths.** The tests run every member on one machine. They don't cover two networks, a relayed link, GitHub itself, macOS or Windows.
+- **Known limits of the protocol** (from the spec): if every member's disk is lost before the next push, fast-committed entries since that push are lost; a restore from a backup taken after GitHub's last record of that laptop's counter is not detected; nothing commits during a GitHub outage once the lease runs out; with one laptop down, everything runs at v0.3 speed.
