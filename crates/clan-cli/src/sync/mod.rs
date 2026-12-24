@@ -671,12 +671,16 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
                 for p in &only {
                     let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
                     let abs = match (abs.parent(), abs.file_name()) {
-                        (Some(d), Some(n)) => std::fs::canonicalize(d).unwrap_or(d.to_path_buf()).join(n),
+                        (Some(d), Some(n)) => {
+                            std::fs::canonicalize(d).unwrap_or(d.to_path_buf()).join(n)
+                        }
                         _ => abs,
                     };
                     match abs.strip_prefix(&top) {
                         Ok(r) => rel.push(r.to_string_lossy().replace('\\', "/")),
-                        Err(_) => return fail(format!("{p} is not in this folder ({})", top.display())),
+                        Err(_) => {
+                            return fail(format!("{p} is not in this folder ({})", top.display()))
+                        }
                     }
                 }
                 req["only"] = json!(rel);
@@ -765,7 +769,9 @@ fn cmd_create(h: &Home, name: &str, budget: i64) -> Res<()> {
         return fail(net::V03_HERE);
     }
     if h.load(daemon::SESSION).is_some() {
-        return fail("this clone is already in a session. try: clan sync status (or clan sync leave)");
+        return fail(
+            "this clone is already in a session. try: clan sync status (or clan sync leave)",
+        );
     }
     fetch(git, &branch)?;
     refuse_other_sessions(git)?;
@@ -1089,9 +1095,9 @@ fn strs(v: &Value) -> Vec<String> {
 }
 
 fn cmd_status(h: &Home) -> Res<()> {
-    let st = h
-        .running()
-        .ok_or_else(|| err("clan sync is not running here. try: clan sync run (in its own terminal)"))?;
+    let st = h.running().ok_or_else(|| {
+        err("clan sync is not running here. try: clan sync run (in its own terminal)")
+    })?;
     let top = realpath_str(&h.git.top.to_string_lossy());
     let empty = Map::new();
     let seats = st.get("seats").and_then(Value::as_object).unwrap_or(&empty);

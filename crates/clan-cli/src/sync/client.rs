@@ -47,9 +47,14 @@ impl Probe {
         let Some(st) = &self.running else {
             return false;
         };
-        let nonempty = |v: Option<&Value>| v.and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+        let nonempty =
+            |v: Option<&Value>| v.and_then(Value::as_array).is_some_and(|a| !a.is_empty());
         match &self.seat {
-            Some(seat) => nonempty(st.get("seats").and_then(|s| s.get(seat)).and_then(|s| s.get("blocked"))),
+            Some(seat) => nonempty(
+                st.get("seats")
+                    .and_then(|s| s.get(seat))
+                    .and_then(|s| s.get("blocked")),
+            ),
             None => nonempty(st.get("blocked")),
         }
     }
