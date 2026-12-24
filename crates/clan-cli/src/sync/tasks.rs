@@ -430,6 +430,29 @@ mod tests {
             .ok());
     }
 
+    /// R1-F5: a zombie of the same agent name, from an epoch that ended,
+    /// is refused even after that agent holds the task again.
+    #[test]
+    fn a_patch_from_an_ended_epoch_of_the_same_agent_is_refused() {
+        let mut m = Machine::default();
+        m.apply(1, "c1", 0, &claim("a1"));
+        m.apply(2, "r1", 1, &req("T", "a1", Op::Release { epoch: 1 }));
+        assert_eq!(
+            m.apply(3, "c2", 2, &claim("a1")),
+            Outcome::Yours { epoch: 2 }
+        );
+        assert!(!m
+            .apply(4, "p1", 3, &req("T", "a1", Op::Patch { epoch: 1 }))
+            .ok());
+        assert!(!m
+            .apply(5, "d1", 4, &req("T", "a1", Op::Done { epoch: 1 }))
+            .ok());
+        assert_eq!(
+            m.apply(6, "p2", 5, &req("T", "a1", Op::Patch { epoch: 2 })),
+            Outcome::Landed { epoch: 2 }
+        );
+    }
+
     /// check.py's `sm` model, exhaustively: every log of up to 6 requests
     /// drawn (with repeats) from five, answered again after every entry.
     /// I1: a done/landed answer is never contradicted later.

@@ -666,6 +666,10 @@ impl Core {
         // descends from the one it expected.
         let sure = mine && !att.unknown;
         let later = sure || v.prior.iter().any(|p| Some(p) == att.exp.as_ref());
+        if !later && mine && now - self.cas_sent < self.cfg.lease {
+            // a stale read, or my swap may still land: wait for a clearer read
+            return;
+        }
         if v.valid && v.lease.term < att.term && later && self.d.hterm == att.term {
             self.d.hterm = att.old_h.max(v.lease.term);
         }
@@ -2271,6 +2275,7 @@ pub mod tests {
     fn f3_timeout_is_unknown_the_fence_stays() {
         let mut g = G::new(&["a", "b"]);
         let (mut a, mut b) = (node("a", "ia"), node("b", "ib"));
+        let stale = g.view_for(&b.c); // G before a took the lease
         assert!(take(&mut a, &mut g, 0.0));
         a.c.linked.insert("b".into());
         a.c.take_out();
@@ -2289,6 +2294,14 @@ pub mod tests {
         };
         b.c.on_take(CasResult::Unknown("timeout".into()), 0.0);
         assert_eq!(b.c.d.hterm, 2);
+        // a stale read shows an older value with a lower term: it does not
+        // descend from the value b's swap expected, so the swap may still land
+        b.c.on_view(stale, 0.05);
+        b.c.take_out();
+        assert_eq!(
+            b.c.d.hterm, 2,
+            "an unknown attempt keeps its fence on a stale read"
+        );
         // a appends; b must not ack term 1
         append(&mut a, &mut g, "a", 0.1);
         deliver(&mut a, &mut b, 0.1);
@@ -2401,15 +2414,18 @@ pub mod tests {
             "b",
             Msg::Ack {
                 term: t,
-                n: 1,
-                h: h1.clone(),
+                n: 2,
+                h: h2.clone(),
                 inc: "ib".into(),
                 ctr: 0,
             },
             0.2,
         );
-        assert_eq!(committed(&a), 1);
-        // b restarts (new incarnation) holding only x: its ack of 1 does not count up to 2
+        assert_eq!(committed(&a), 2);
+        append(&mut a, &mut g, "z", 0.25);
+        a.c.take_out();
+        // b restarts (new incarnation) holding only x (a restore): what its
+        // earlier process acked no longer counts
         a.c.on_msg(
             "b",
             Msg::Ack {
@@ -2422,18 +2438,19 @@ pub mod tests {
             0.3,
         );
         assert_eq!(a.c.lead.as_ref().unwrap().match_["b"], 1);
+        let h3 = a.c.log[3].sha.clone();
         a.c.on_msg(
             "b",
             Msg::Ack {
                 term: t,
-                n: 2,
-                h: h2,
+                n: 3,
+                h: h3,
                 inc: "ib2".into(),
                 ctr: 0,
             },
             0.4,
         );
-        assert_eq!(committed(&a), 2);
+        assert_eq!(committed(&a), 3);
     }
 
     /// F7 / CHK-7 / RW-S4: a restarted member that finds its own lease on G
@@ -2736,6 +2753,39 @@ pub mod tests {
         assert!(stopped, "the copy must find out");
         assert!(copy.c.stopped.is_some());
         assert!(b.c.stopped.is_none(), "the original goes on");
+    }
+
+    /// Rule 10: once GitHub refuses the clan's push, fast commits stop at
+    /// once, even with GitHub otherwise caught up.
+    #[test]
+    fn rule10_a_refused_push_stops_fast_commits_at_once() {
+        let mut g = G::new(&["a", "b"]);
+        let (mut a, mut b) = (node("a", "ia"), node("b", "ib"));
+        see(&mut b, &g, 0.0);
+        assert!(take(&mut a, &mut g, 0.0));
+        a.c.linked.insert("b".into());
+        a.c.take_out();
+        append(&mut a, &mut g, "e0", 0.1);
+        deliver(&mut a, &mut b, 0.1);
+        deliver(&mut b, &mut a, 0.1);
+        assert_eq!(committed(&a), 1);
+        a.c.out.retain(|o| !matches!(o, Out::Cas { .. }));
+        let st = NewState {
+            lease: a.c.lead.as_ref().unwrap().lease.clone(),
+            log_len: 1,
+            ..Default::default()
+        };
+        a.c.lead.as_mut().unwrap().inflight = true;
+        a.c.on_push(
+            CasResult::Refused("pre-receive hook declined".into()),
+            &st,
+            0.2,
+            0.2,
+        );
+        append(&mut a, &mut g, "e1", 0.3);
+        deliver(&mut a, &mut b, 0.3);
+        deliver(&mut b, &mut a, 0.3);
+        assert_eq!(committed(&a), 1, "no fast commit while GitHub refuses");
     }
 
     /// Rule 10: when GitHub falls too far behind, fast commits stop.
