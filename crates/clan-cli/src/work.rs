@@ -1018,7 +1018,7 @@ fn done(ctx: &Ctx, arg: &str, how: &str, also: &[String]) -> Result<Report> {
     }
     let mut lines = vec![format!("{id} is done, by you.")];
     if !sent.is_empty() {
-        lines.push(format!("sent with it: {}", sent.join(", ")));
+        lines.push(sent_line(&ctx.root, landing.commit().as_deref(), &sent));
     }
     let r = Report {
         task: id.clone(),
@@ -1052,6 +1052,58 @@ fn done(ctx: &Ctx, arg: &str, how: &str, also: &[String]) -> Result<Report> {
 }
 
 /// A step whose log part landed: what its task file's update did.
+/// "sent with it: a.py (+6 -1), ...": with what the commit changed in each
+/// file, measured against the commit before it. Teammates may have changed
+/// the same file; the line says their work is not part of this commit.
+fn sent_line(root: &Path, commit: Option<&str>, sent: &[String]) -> String {
+    let stats = commit.and_then(|c| {
+        let mut args = vec![
+            "diff".to_string(),
+            "--numstat".into(),
+            "--no-renames".into(),
+            format!("{c}^1"),
+            c.to_string(),
+            "--".into(),
+        ];
+        args.extend(sent.iter().cloned());
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(&args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    });
+    let Some(stats) = stats else {
+        return format!("sent with it: {}", sent.join(", "));
+    };
+    let stats = numstat(&stats);
+    let files: Vec<String> = sent
+        .iter()
+        .map(|f| match stats.get(f.as_str()) {
+            Some(Some((a, d))) => format!("{f} (+{a} -{d})"),
+            Some(None) => format!("{f} (binary)"),
+            None => format!("{f} (no change)"),
+        })
+        .collect();
+    format!(
+        "sent with it: {}; the commit holds only your changes: teammates' work in these files stays as they committed it",
+        files.join(", ")
+    )
+}
+
+/// `git diff --numstat` output: path -> (added, deleted), None for binary.
+fn numstat(out: &str) -> std::collections::HashMap<&str, Option<(u64, u64)>> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let (a, d, p) = (f.next()?, f.next()?, f.next()?);
+            Some((p, a.parse().ok().zip(d.parse().ok())))
+        })
+        .collect()
+}
+
 fn mirror_landing(mut r: Report, l: &Landing) -> Report {
     if l.landed() == Some(false) {
         r.lines.push(format!(
@@ -1894,6 +1946,14 @@ mod tests {
         // a binary file the task declares is its work
         let (send, _) = pick(changed, "tasks/T1.clan", &strs(&["logo.png"]), &[], "T1");
         assert_eq!(send, strs(&["logo.png"]));
+    }
+
+    #[test]
+    fn numstat_reads_counts_and_binary() {
+        let n = numstat("6\t1\ttextkit/__init__.py\n-\t-\tlogo.png\n");
+        assert_eq!(n["textkit/__init__.py"], Some((6, 1)));
+        assert_eq!(n["logo.png"], None);
+        assert!(!n.contains_key("other.py"));
     }
 
     #[test]
