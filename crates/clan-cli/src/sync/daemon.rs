@@ -151,6 +151,8 @@ pub struct Waiter {
     pub w: W,
     pub deadline: f64,
     pub t0: f64,
+    /// Rounds its answer waited for the folders to catch up.
+    pub held: u8,
 }
 
 fn env_f(k: &str, d: f64) -> f64 {
@@ -335,6 +337,8 @@ pub struct Daemon {
     appended: HashMap<usize, (f64, String)>,
     pub lat: VecDeque<Value>,
     pub dirty_main: bool,
+    /// A hand-made git commit clan cannot undo is in the way.
+    pub hand_paused: bool,
     warned: HashSet<String>,
     route_seen: HashMap<String, String>,
     pub stop: bool,
@@ -462,6 +466,7 @@ impl Daemon {
             appended: HashMap::new(),
             lat: VecDeque::new(),
             dirty_main: true,
+            hand_paused: false,
             warned: HashSet::new(),
             route_seen: HashMap::new(),
             stop: false,
@@ -1441,7 +1446,7 @@ impl Daemon {
             ("GIT_AUTHOR_EMAIL", ae.as_str()),
             ("GIT_AUTHOR_DATE", ad.as_str()),
             ("GIT_COMMITTER_NAME", "clan sync"),
-            ("GIT_COMMITTER_EMAIL", "clan-sync@localhost"),
+            ("GIT_COMMITTER_EMAIL", super::folders::CLAN_COMMITTER),
             ("GIT_COMMITTER_DATE", date.as_str()),
         ];
         self.git
@@ -1984,6 +1989,7 @@ impl Daemon {
             w,
             deadline: now + secs,
             t0: wall(),
+            held: 0,
         });
     }
 
@@ -2000,7 +2006,15 @@ impl Daemon {
         let k = self.core.commit;
         let ws = std::mem::take(&mut self.waiters);
         let mut keep = vec![];
-        for w in ws {
+        for mut w in ws {
+            // committed, but the folders are not on it yet (that is the next
+            // local step, a moment away): answer after, so the files the
+            // caller sees match the answer
+            if self.dirty_main && !self.hand_paused && w.held < 20 {
+                w.held += 1;
+                keep.push(w);
+                continue;
+            }
             let done: Option<Value> = match &w.w {
                 W::Task { rid, task } => match self.core.rids.get(rid) {
                     Some(i) if *i <= k => {
@@ -2362,9 +2376,9 @@ impl Daemon {
             return Ok(());
         }
         self.move_branch()?;
-        if self.dirty_main {
-            return Ok(()); // paused: a hand-made commit is in the way
-        }
+        // paused (a hand-made commit clan cannot undo is in the way): answer
+        // every request with why, so no command waits for an answer
+        let paused = self.hand_paused;
         let mut names: Vec<String> = std::fs::read_dir(self.h.path("inbox"))?
             .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
             .filter(|n| n.ends_with(".json"))
@@ -2375,15 +2389,23 @@ impl Daemon {
             let req = self.h.load(&format!("inbox/{n}"));
             let _ = std::fs::remove_file(&p);
             let stem = n[..n.len() - 5].to_string();
-            let out = match req
-                .ok_or_else(|| err("bad request"))
-                .and_then(|r| self.request(&stem, &r))
-            {
+            let out = match req.ok_or_else(|| err("bad request")).and_then(|r| {
+                if paused {
+                    fail("PAUSED: a git commit made by hand is in the way; clan sync status (or its log) says how to undo it")
+                } else {
+                    self.request(&stem, &r)
+                }
+            }) {
                 Ok(Some(s)) => json!({ "ok": s }),
                 Ok(None) => continue,
                 Err(e) => json!({ "err": e.to_string() }),
             };
             self.h.save(&format!("inbox/{stem}.out"), &out)?;
+        }
+        if self.dirty_main {
+            // paused, or main has not caught up with this clone yet: leave
+            // the folders alone
+            return Ok(());
         }
         self.sync(&HashSet::new())?;
         if let Some(a) = self.a.auto.filter(|a| *a > 0.0) {
@@ -2426,26 +2448,39 @@ impl Daemon {
                 ));
             }
             let head = head.unwrap_or_default();
-            if self
-                .git
-                .run_ok(&["merge-base", "--is-ancestor", &head, &main], &[0, 1])?
-                .0
-                != 0
-            {
-                self.once(
-                    format!("commit|{head}"),
-                    "PAUSED: you made a git commit yourself. Undo it but keep the edits with:  git reset --soft HEAD~1\n          then use: clan sync submit -m \"...\"",
-                );
-                return Ok(());
+            let git = self.git.clone();
+            match super::folders::ahead(&git, &head, &main)? {
+                super::folders::Ahead::Behind => {
+                    git.run(&[
+                        "update-ref",
+                        &format!("refs/heads/{}", self.sess.branch),
+                        &main,
+                        &head,
+                    ])?;
+                    git.run(&["read-tree", &main])?;
+                }
+                // main has not caught up with this clone yet: leave the
+                // folders alone until it has
+                super::folders::Ahead::Waiting => return Ok(()),
+                super::folders::Ahead::Hand(base, n) => {
+                    let branch = self.sess.branch.clone();
+                    let what =
+                        self.undo_hand_commit("", &git, (&base, n, &head), &main, Some(&branch))?;
+                    self.say(format!(
+                        "{what}. Send them with: clan sync submit -m \"...\"  (never git commit here)"
+                    ));
+                }
+                super::folders::Ahead::Unknown => {
+                    self.hand_paused = true;
+                    self.once(
+                        format!("commit|{head}"),
+                        "PAUSED: you made a git commit yourself, on a history clan does not know. Undo it but keep the edits with:  git reset --soft HEAD~1\n          then use: clan sync submit -m \"...\"",
+                    );
+                    return Ok(());
+                }
             }
-            self.git.run(&[
-                "update-ref",
-                &format!("refs/heads/{}", self.sess.branch),
-                &main,
-                &head,
-            ])?;
-            self.git.run(&["read-tree", &main])?;
         }
+        self.hand_paused = false;
         let seats: Vec<String> = self
             .folders
             .keys()

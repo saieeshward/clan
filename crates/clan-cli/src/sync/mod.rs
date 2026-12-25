@@ -1270,7 +1270,7 @@ fn cmd_status(h: &Home, json: bool) -> Res<()> {
             );
         }
         if x.get("stuck").and_then(Value::as_bool).unwrap_or(false) {
-            println!("    [{n}] PAUSED: a git commit was made there by hand (git reset --soft HEAD~1 there)");
+            println!("    [{n}] PAUSED: a git commit was made there by hand, on a history clan does not know (git reset --soft HEAD~1 there)");
         }
     }
     Ok(())

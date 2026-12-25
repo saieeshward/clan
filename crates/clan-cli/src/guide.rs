@@ -68,9 +68,9 @@ clan sync lets several people and their agents edit one git repo live.
 First person, in a clone of the repo (a remote called origin you can
 push to):
   clan start
-It starts the session and the sync (in the background), makes a folder
-per worker agent, tells agents about clan in CLAUDE.md, and prints one
-line to send the other person:
+It starts the sync (in the background), makes a folder per worker
+agent, tells agents about clan in CLAUDE.md (and stops them finishing
+with edits unsent), and prints one line to send the other person:
   clan join <ticket>
 That line clones the repo if needed, joins and does the same there. The
 ticket works once, for 24 h, for someone who can read the repo.
@@ -458,6 +458,9 @@ pub struct SyncHere {
     pub members: usize,
     pub seat: Option<String>,
     pub paused: bool,
+    /// Files edited in the main clone and not sent (filled only by callers
+    /// that may run git: `here` runs none).
+    pub unsent: Vec<String>,
 }
 
 /// Tasks as seen by one agent.
@@ -488,6 +491,17 @@ pub struct Here {
     pub tasks: TaskHere,
 }
 
+/// Add what [`here`] leaves out because it needs git: the files edited in
+/// a running session's main clone and not sent.
+pub fn fill_unsent(h: &mut Here) {
+    #[cfg(feature = "sync")]
+    if let (Some(r), true, None) = (&h.repo, h.sync.running, &h.sync.seat) {
+        h.sync.unsent = crate::up::unsent(&r.top);
+    }
+    #[cfg(not(feature = "sync"))]
+    let _ = h;
+}
+
 /// Look around `cwd`: files only, no network, no git process.
 pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
     let repo = find_repo(cwd);
@@ -507,6 +521,7 @@ pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
             members: p.members(),
             seat: p.seat.clone(),
             paused: p.paused(),
+            unsent: vec![],
         };
     }
     let agent = agent_id(agent_flag, sync.seat.as_deref(), sync.me.as_deref());
@@ -654,6 +669,18 @@ pub fn next_step(h: &Here) -> Option<(String, String)> {
         return Some((
             "clan sync resolve".into(),
             "your folder is paused on a conflict: it says what to fix, then submit".into(),
+        ));
+    }
+    if !s.unsent.is_empty() && s.seat.is_none() {
+        let shown: Vec<&str> = s.unsent.iter().take(3).map(String::as_str).collect();
+        return Some((
+            "clan sync submit -m \"what you did\" --wait".into(),
+            format!(
+                "{} edited here, not sent to the team yet: {}{}",
+                plural(s.unsent.len(), "file"),
+                shown.join(", "),
+                if s.unsent.len() > 3 { ", ..." } else { "" }
+            ),
         ));
     }
     let local = if s.me.is_none() {
@@ -915,6 +942,15 @@ mod tests {
         assert_eq!(next_step(&h).unwrap().0, "clan task show T1");
         h.sync.paused = true;
         assert_eq!(next_step(&h).unwrap().0, "clan sync resolve");
+        // the lead's edits not sent: say so before anything else
+        h.sync.paused = false;
+        h.sync.unsent = vec!["k.py".into()];
+        let (cmd, why) = next_step(&h).unwrap();
+        assert!(cmd.starts_with("clan sync submit"), "{cmd}");
+        assert!(why.contains("1 file") && why.contains("k.py"), "{why}");
+        // a worker's edits go with clan task done instead
+        h.sync.seat = Some("clan-shrey-a".into());
+        assert_eq!(next_step(&h).unwrap().0, "clan task show T1");
     }
 
     #[test]

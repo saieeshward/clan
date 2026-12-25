@@ -239,6 +239,187 @@ fn agent_note(top: &Path) -> Result<Vec<String>> {
     Ok(changed)
 }
 
+/// The shell command Claude Code runs when an agent is about to stop:
+/// `clan hook stop`, by this binary's path, else by PATH, else nothing.
+fn stop_hook_command() -> String {
+    let exe = exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!(
+        "p='{}'; [ -x \"$p\" ] || p=$(command -v clan) || exit 0; \"$p\" hook stop",
+        exe.replace('\'', "'\\''")
+    )
+}
+
+/// Claude Code settings with only clan's stop check, for the workers.
+fn stop_hook_settings() -> Value {
+    json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": stop_hook_command()}]}]}})
+}
+
+/// Add clan's stop check to this clone's .claude/settings.local.json (kept
+/// out of git): an agent about to stop with edits not sent, or a task not
+/// done, is told so once and goes on. True when it was added.
+pub fn install_stop_hook(top: &Path) -> Result<bool> {
+    let p = top.join(".claude").join("settings.local.json");
+    let mut v: Value = match std::fs::read_to_string(&p) {
+        Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t)
+            .with_context(|| format!("{} is not valid JSON; left as it is", p.display()))?,
+        _ => json!({}),
+    };
+    let cmd = stop_hook_command();
+    let obj = v
+        .as_object_mut()
+        .context("settings.local.json is not a JSON object; left as it is")?;
+    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
+    let stop = hooks
+        .as_object_mut()
+        .context("its \"hooks\" is not an object; left as it is")?
+        .entry("Stop")
+        .or_insert_with(|| json!([]));
+    let list = stop
+        .as_array_mut()
+        .context("its \"hooks.Stop\" is not a list; left as it is")?;
+    // ours, maybe from an older clan at another path: bring it up to date
+    let mut found = false;
+    for group in list.iter_mut() {
+        if let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+            for h in hs.iter_mut() {
+                let is_ours = h
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.ends_with("hook stop") && c.contains("clan"));
+                if is_ours {
+                    found = true;
+                    if h["command"] != json!(cmd) {
+                        h["command"] = json!(cmd);
+                    } else {
+                        continue;
+                    }
+                }
+            }
+        }
+    }
+    let added = !found;
+    if added {
+        list.push(json!({"hooks": [{"type": "command", "command": cmd}]}));
+    }
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    std::fs::write(&p, serde_json::to_string_pretty(&v)? + "\n")?;
+    // never shared: it names this laptop's clan binary
+    let ignored = Command::new("git")
+        .args(["check-ignore", "-q", ".claude/settings.local.json"])
+        .current_dir(top)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ignored {
+        let common = Command::new("git")
+            .args(["rev-parse", "--git-common-dir"])
+            .current_dir(top)
+            .output()?;
+        let common = top.join(String::from_utf8_lossy(&common.stdout).trim());
+        let ex = common.join("info").join("exclude");
+        std::fs::create_dir_all(ex.parent().unwrap())?;
+        let mut cur = std::fs::read_to_string(&ex).unwrap_or_default();
+        if !cur.is_empty() && !cur.ends_with('\n') {
+            cur.push('\n');
+        }
+        cur.push_str("/.claude/settings.local.json\n");
+        std::fs::write(&ex, cur)?;
+    }
+    Ok(added)
+}
+
+/// Files edited in this folder and not sent: what `git status` shows,
+/// since clan keeps the branch on the team's last commit.
+pub fn unsent(top: &Path) -> Vec<String> {
+    let Ok(out) = Command::new("git")
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .current_dir(top)
+        .output()
+    else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.get(3..))
+        .map(|f| {
+            f.rsplit(" -> ")
+                .next()
+                .unwrap_or(f)
+                .trim_matches('"')
+                .to_string()
+        })
+        .collect()
+}
+
+/// `clan hook stop`: Claude Code's Stop hook. Exit 2 with a reason on
+/// stderr keeps the agent going (once: never when the hook already
+/// stopped it); exit 0 lets it stop.
+pub fn hook_stop() -> Result<i32> {
+    let mut input = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+    let v: Value = serde_json::from_str(&input).unwrap_or(json!({}));
+    if v.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
+        return Ok(0);
+    }
+    let cwd = v
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    match stop_reason(&cwd) {
+        Some(why) => {
+            eprintln!("{why}");
+            Ok(2)
+        }
+        None => Ok(0),
+    }
+}
+
+/// Why an agent in `cwd` should not stop yet, if it should not.
+fn stop_reason(cwd: &Path) -> Option<String> {
+    let h = guide::here(cwd, None);
+    let r = h.repo.as_ref()?;
+    if h.sync.me.is_none() || !h.sync.running {
+        return None;
+    }
+    if h.sync.seat.is_some() {
+        let id = h.tasks.mine.first()?;
+        return Some(format!(
+            "clan: you still hold {id}. Finish it with clan task done {id} -m \"how\" (that sends your work), or give it back with clan task release {id} --why \"what is in the way\"."
+        ));
+    }
+    let files = unsent(&r.top);
+    if files.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = files.iter().take(5).map(String::as_str).collect();
+    Some(format!(
+        "clan: {} edited here {} not sent to the team yet ({}{}). Send them with clan sync submit -m \"what\" --wait, or tell the user why they should stay unsent.",
+        if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) },
+        if files.len() == 1 { "is" } else { "are" },
+        shown.join(", "),
+        if files.len() > 5 { ", ..." } else { "" }
+    ))
+}
+
+/// Those of `names` that differ from the last commit (edited or new).
+fn changed(top: &Path, names: &[&str]) -> Vec<String> {
+    let out = Command::new("git")
+        .args(["status", "--porcelain", "--untracked-files=all", "--"])
+        .args(names)
+        .current_dir(top)
+        .output();
+    let Ok(out) = out else { return vec![] };
+    let text = String::from_utf8_lossy(&out.stdout);
+    names
+        .iter()
+        .filter(|n| text.lines().any(|l| l.get(3..) == Some(**n)))
+        .map(|n| n.to_string())
+        .collect()
+}
+
 /// Daemon, git set-up, seats and worker launcher, whatever is missing.
 /// The seats this laptop has for its workers.
 fn bring_up(r: &Repo, me: &str, n: u32, note: bool) -> Result<Vec<String>> {
@@ -255,12 +436,13 @@ fn bring_up(r: &Repo, me: &str, n: u32, note: bool) -> Result<Vec<String>> {
         }
     }
     clan(&r.top, &["git-setup"])?;
+    if let Err(e) = install_stop_hook(&r.top) {
+        eprintln!("warning: could not add clan's check to .claude/settings.local.json: {e:#}");
+    }
     if note {
-        let mut files = agent_note(&r.top)?;
-        let attrs = r.top.join(".gitattributes");
-        if attrs.exists() {
-            files.push(".gitattributes".into());
-        }
+        agent_note(&r.top)?;
+        // send only what differs from the last commit: a restart sends nothing
+        let files = changed(&r.top, &["CLAUDE.md", "AGENTS.md", ".gitattributes"]);
         if !files.is_empty() {
             let mut args = vec![
                 "sync",
@@ -703,6 +885,8 @@ pub fn workers(_h: &sync::Home) -> sync::Res<()> {
                     &prompt,
                     "--allowedTools",
                     "Bash Read Edit Write Glob Grep",
+                    "--settings",
+                    &stop_hook_settings().to_string(),
                 ]);
                 c
             } else {
@@ -787,6 +971,45 @@ mod tests {
     fn seats_are_named_after_the_person() {
         assert_eq!(seat_name("sai", 0), "clan-sai-a");
         assert_eq!(seat_name("sai", 1), "clan-sai-b");
+    }
+
+    #[test]
+    fn the_stop_hook_is_added_once_beside_other_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |a: &[&str]| {
+            Command::new("git")
+                .args(a)
+                .current_dir(d.path())
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        let p = d.path().join(".claude/settings.local.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"permissions": {"allow": ["Bash(ls)"]}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}"#,
+        )
+        .unwrap();
+        assert!(install_stop_hook(d.path()).unwrap());
+        assert!(!install_stop_hook(d.path()).unwrap(), "only once");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["permissions"]["allow"][0], "Bash(ls)", "kept");
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "the user's hook and clan's: {stop:?}");
+        assert_eq!(stop[0]["hooks"][0]["command"], "say done");
+        assert!(stop[1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("hook stop"));
+        // kept out of git
+        assert!(git(&["check-ignore", "-q", ".claude/settings.local.json"])
+            .status
+            .success());
+        // a file clan cannot read is left as it is
+        std::fs::write(&p, "{ not json").unwrap();
+        assert!(install_stop_hook(d.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ not json");
     }
 
     #[test]

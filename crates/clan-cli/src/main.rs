@@ -88,6 +88,13 @@ enum Commands {
     /// Stop the sync, the invite and the worker agents on this laptop.
     #[cfg(feature = "sync")]
     Stop,
+    /// Checks Claude Code runs (clan start adds them): `clan hook stop`.
+    #[cfg(feature = "sync")]
+    #[command(hide = true)]
+    Hook {
+        /// The event: stop.
+        event: String,
+    },
     /// The one thing to do now. Exit 1: nothing; wait for news.
     ///
     /// Reads this folder's state (session, agent id, tasks, unread messages)
@@ -727,7 +734,9 @@ fn main() {
     let hints = Hints::new(cli.quiet);
     let Some(command) = cli.command else {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        print!("{}", guide::render(&guide::here(&cwd, None)));
+        let mut h = guide::here(&cwd, None);
+        guide::fill_unsent(&mut h);
+        print!("{}", guide::render(&h));
         return;
     };
     let what = command_name(&command);
@@ -767,6 +776,8 @@ fn command_name(c: &Commands) -> &'static str {
         Commands::Join { .. } => "join",
         #[cfg(feature = "sync")]
         Commands::Stop => "stop",
+        #[cfg(feature = "sync")]
+        Commands::Hook { .. } => "hook",
         Commands::Create { .. } => "create",
         Commands::Fork { .. } => "fork",
         Commands::Merge { .. } => "merge",
@@ -809,6 +820,17 @@ fn run(command: Commands, hints: &Hints) -> Result<i32> {
         } => return up::join(&ticket, name, agents, into),
         #[cfg(feature = "sync")]
         Commands::Stop => return up::stop(),
+        #[cfg(feature = "sync")]
+        Commands::Hook { event } => {
+            return match event.as_str() {
+                "stop" => up::hook_stop(),
+                _ => {
+                    // never block an agent on clan's own mistake
+                    eprintln!("clan hook: unknown event {event:?} (known: stop)");
+                    Ok(0)
+                }
+            };
+        }
         Commands::Task { cmd } => return work::task(cmd, hints),
         Commands::Msg {
             to,
@@ -826,7 +848,9 @@ fn run_file(command: Commands, hints: &Hints) -> Result<()> {
     match command {
         Commands::Next { .. } | Commands::Task { .. } | Commands::Msg { .. } => unreachable!(),
         #[cfg(feature = "sync")]
-        Commands::Start { .. } | Commands::Join { .. } | Commands::Stop => unreachable!(),
+        Commands::Start { .. } | Commands::Join { .. } | Commands::Stop | Commands::Hook { .. } => {
+            unreachable!()
+        }
         Commands::Create {
             title,
             brief,

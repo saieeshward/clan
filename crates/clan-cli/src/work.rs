@@ -1783,7 +1783,8 @@ pub fn msg(
 /// nothing to do but wait.
 pub fn next(who: Who) -> Result<i32> {
     let cwd = std::env::current_dir().context("no current folder")?;
-    let h = guide::here(&cwd, who.agent.as_deref());
+    let mut h = guide::here(&cwd, who.agent.as_deref());
+    guide::fill_unsent(&mut h);
     let step = guide::next_step(&h);
     let me = h.agent.as_ref().map(|a| a.0.clone());
     // Messages, and claims lost or going stale, come before new work (not

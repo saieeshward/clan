@@ -786,6 +786,48 @@ def main():
                 u.close()
         step('a clone older than GitHub joins and gets every file', stale_clone_join)
 
+        def hand_commits():
+            """A git commit made by hand, while stopped or running, is undone with its edits kept; they go with the next submit."""
+            u = Team(('h', 'k'))
+            try:
+                u.cli('h', 'create', '--name', 'h', '--budget', '0')
+                u.write_peers()
+                u.start('h')
+                u.wait('h leads', lambda: (u.status('h') or {}).get('role') == 'L', 60)
+                r = u.join('h', 'k')
+                u.start('k')
+                u.write_peers()
+                u.submit('h', 'a.txt', 'a\n', 'a')
+                u.wait('k has a', lambda: u.in_sync(['h', 'k']) and u.read('k', 'a.txt') == 'a\n', 60)
+                who = dict(BASE_ENV, GIT_AUTHOR_NAME='k', GIT_AUTHOR_EMAIL='k@x', GIT_COMMITTER_NAME='k', GIT_COMMITTER_EMAIL='k@x')
+                commit = lambda f: (u.write('k', f, f + '\n'), sh(u.dir('k'), 'git', 'add', f),
+                                    sh(u.dir('k'), 'git', 'commit', '-qm', 'by hand: ' + f, env=who))
+                # stopped: k commits by hand while h moves on
+                u.stop('k')
+                commit('mine.txt')
+                u.submit('h', 'b.txt', 'b\n', 'b')
+                u.start('k')
+                u.wait('k gets b and keeps mine.txt', lambda: u.in_sync(['h', 'k']) and u.read('k', 'b.txt') == 'b\n', 60)
+                st = sh(u.dir('k'), 'git', 'status', '--short')
+                assert st == '?? mine.txt', st
+                # running: k commits by hand, then main moves
+                commit('run.txt')
+                u.submit('h', 'c.txt', 'c\n', 'c')
+                u.wait('k gets c', lambda: u.in_sync(['h', 'k']) and u.read('k', 'c.txt') == 'c\n', 60)
+                st = sh(u.dir('k'), 'git', 'status', '--short')
+                assert sorted(st.splitlines()) == ['?? mine.txt', '?? run.txt'], st
+                u.submit('k', 'mine.txt', 'mine.txt\n', 'send what was committed by hand')
+                u.wait('h has both', lambda: u.read('h', 'mine.txt') == 'mine.txt\n' and u.read('h', 'run.txt') == 'run.txt\n', 60)
+                # --wait answers once the folder shows the commit
+                st = sh(u.dir('k'), 'git', 'status', '--short')
+                assert st == '', st
+                assert 'PAUSED' not in u.log('k'), u.log('k')
+                assert u.log('k').count('made by hand') == 2, u.log('k')
+                return f'{r}; 2 hand commits undone, edits kept and sent; never paused'
+            finally:
+                u.close()
+        step('a git commit made by hand is undone, its edits kept', hand_commits)
+
         bad = [n for n in 'abc' if re.search(r'panicked|RUST_BACKTRACE', t.log(n))]
         assert not bad, bad
         print('\nLATENCY')

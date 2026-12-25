@@ -218,6 +218,54 @@ pub fn first_line(s: &str, n: usize) -> String {
     s.lines().next().unwrap_or("").chars().take(n).collect()
 }
 
+/// Where a folder's HEAD stands against the log's main, when it is not on it.
+#[derive(Debug, PartialEq)]
+pub enum Ahead {
+    /// Behind main, or on it: move it forward.
+    Behind,
+    /// Commits clan made that this clone's main has not caught up with yet
+    /// (just after a restart): wait.
+    Waiting,
+    /// Commits made by hand on top of `base`, the newest commit main has.
+    Hand(String, usize),
+    /// No commit in common with main: clan cannot tell what to keep.
+    Unknown,
+}
+
+/// The committer of every commit clan makes on the branch.
+pub const CLAN_COMMITTER: &str = "clan-sync@localhost";
+
+/// Walk HEAD's first parents back to a commit main has: hand-made commits
+/// on the way are undone (keeping their edits); a commit clan made means
+/// main has not caught up with this folder yet.
+pub fn ahead(fg: &Git, head: &str, main: &str) -> Res<Ahead> {
+    if fg.is_ancestor(head, main) {
+        return Ok(Ahead::Behind);
+    }
+    let out = fg.run(&[
+        "log",
+        "--first-parent",
+        "-n",
+        "500",
+        "--format=%H %ce",
+        head,
+    ])?;
+    for (hand, line) in out.lines().enumerate() {
+        let (c, email) = line.split_once(' ').unwrap_or((line, ""));
+        if fg.is_ancestor(c, main) {
+            return Ok(if hand == 0 {
+                Ahead::Behind
+            } else {
+                Ahead::Hand(c.to_string(), hand)
+            });
+        }
+        if email == CLAN_COMMITTER {
+            return Ok(Ahead::Waiting);
+        }
+    }
+    Ok(Ahead::Unknown)
+}
+
 impl Daemon {
     pub fn fgit(&mut self, seat: &str) -> Res<Git> {
         let f = self
@@ -916,23 +964,30 @@ impl Daemon {
             let main = self.main.clone().unwrap_or_default();
             let head = fg.rev("HEAD").unwrap_or_default();
             if head != main {
-                if self
-                    .git
-                    .run_ok(&["merge-base", "--is-ancestor", &head, &main], &[0, 1])?
-                    .0
-                    != 0
-                {
-                    if !self.folders[seat].stuck {
-                        let path = self.folders[seat].path.clone();
+                match ahead(&fg, &head, &main)? {
+                    Ahead::Behind => {
+                        fg.run(&["update-ref", "--no-deref", "HEAD", &main, &head])?;
+                        fg.run(&["read-tree", &main])?;
+                    }
+                    Ahead::Waiting => return Ok(()),
+                    Ahead::Hand(base, n) => {
+                        let what =
+                            self.undo_hand_commit(seat, &fg, (&base, n, &head), &main, None)?;
                         self.say(format!(
-                            "PAUSED seat {seat}: a git commit was made there by hand. Undo it but keep the edits with:\n          git -C {path} reset --soft HEAD~1   then use: clan sync submit -m \"...\""
+                            "seat {seat}: {what}; clan task done (or clan sync submit) sends them"
                         ));
                     }
-                    self.f(seat).stuck = true;
-                    return Ok(());
+                    Ahead::Unknown => {
+                        if !self.folders[seat].stuck {
+                            let path = self.folders[seat].path.clone();
+                            self.say(format!(
+                                "PAUSED seat {seat}: a git commit was made there by hand, on a history clan does not know. Undo it but keep the edits with:\n          git -C {path} reset --soft HEAD~1   then use: clan sync submit -m \"...\""
+                            ));
+                        }
+                        self.f(seat).stuck = true;
+                        return Ok(());
+                    }
                 }
-                fg.run(&["update-ref", "--no-deref", "HEAD", &main, &head])?;
-                fg.run(&["read-tree", &main])?;
             }
             self.f(seat).stuck = false;
             Ok(())
@@ -944,6 +999,43 @@ impl Daemon {
                 format!("seat {seat}: {s}"),
             );
         }
+    }
+
+    /// Undo the hand-made commits `Ahead::Hand` found in a folder, but keep
+    /// every edit in them, as if they had never been committed: the edits
+    /// stay in the folder, not yet sent, and the commits stay in git.
+    /// `branch` is the branch to move (the main clone), or None for a seat
+    /// (a detached HEAD). Returns what happened, for the log.
+    pub fn undo_hand_commit(
+        &mut self,
+        seat: &str,
+        fg: &Git,
+        (base, n, head): (&str, usize, &str),
+        main: &str,
+        branch: Option<&str>,
+    ) -> Res<String> {
+        let base_tree = fg.tree(base)?;
+        let subject = fg
+            .run(&["log", "-1", "--format=%s", head])
+            .unwrap_or_default();
+        match branch {
+            Some(b) => fg.run(&["update-ref", &format!("refs/heads/{b}"), main, head])?,
+            None => fg.run(&["update-ref", "--no-deref", "HEAD", main, head])?,
+        };
+        fg.run(&["read-tree", main])?;
+        // the folder's files are now its last synced commit plus the edits
+        // (committed or not), so sync brings in main around them
+        self.f(seat).synced = Some(base_tree);
+        self.save()?;
+        let short = &head[..head.len().min(8)];
+        let what = if n > 1 {
+            format!("{n} git commits made by hand (the last: {short} \"{subject}\")")
+        } else {
+            format!("a git commit made by hand ({short} \"{subject}\")")
+        };
+        Ok(format!(
+            "{what}: clan undid it and kept its edits in the folder, not sent yet (the commit is still in git: git show {short})"
+        ))
     }
 
     pub fn check(&self, tree: &str) -> Res<Option<String>> {
@@ -1116,6 +1208,64 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    /// Which commits a folder's HEAD has that main lacks: clan's own (wait),
+    /// made by hand (undo them, back to the newest commit main has), or on
+    /// a history main does not share (pause).
+    #[test]
+    fn hand_made_commits_are_told_from_clans() {
+        let d = tempfile::tempdir().unwrap();
+        let run = |env: &[(&str, &str)], a: &[&str]| {
+            let o = Command::new("git")
+                .args(a)
+                .current_dir(d.path())
+                .envs(env.iter().copied())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "{a:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        let me = [
+            ("GIT_AUTHOR_NAME", "me"),
+            ("GIT_AUTHOR_EMAIL", "me@x"),
+            ("GIT_COMMITTER_NAME", "me"),
+            ("GIT_COMMITTER_EMAIL", "me@x"),
+        ];
+        let clan = [
+            ("GIT_AUTHOR_NAME", "me"),
+            ("GIT_AUTHOR_EMAIL", "me@x"),
+            ("GIT_COMMITTER_NAME", "clan sync"),
+            ("GIT_COMMITTER_EMAIL", CLAN_COMMITTER),
+        ];
+        let commit = |env: &[(&str, &str)], m: &str| {
+            run(env, &["commit", "-q", "--allow-empty", "-m", m]);
+            run(env, &["rev-parse", "HEAD"])
+        };
+        run(&me, &["init", "-q", "-b", "main"]);
+        let g = Git::new(d.path(), "snap").unwrap();
+        let c1 = commit(&clan, "c1");
+        let c2 = commit(&clan, "c2");
+        assert_eq!(ahead(&g, &c1, &c2).unwrap(), Ahead::Behind);
+        assert_eq!(ahead(&g, &c2, &c2).unwrap(), Ahead::Behind);
+        // main lags this clone (just after a restart): wait for it
+        assert_eq!(ahead(&g, &c2, &c1).unwrap(), Ahead::Waiting);
+        let h1 = commit(&me, "by hand");
+        let h2 = commit(&me, "by hand again");
+        assert_eq!(ahead(&g, &h2, &c2).unwrap(), Ahead::Hand(c2.clone(), 2));
+        assert_eq!(ahead(&g, &h1, &c2).unwrap(), Ahead::Hand(c2.clone(), 1));
+        // hand-made on top of clan's commits main lacks yet: wait first
+        assert_eq!(ahead(&g, &h2, &c1).unwrap(), Ahead::Waiting);
+        // a history main does not share
+        run(&me, &["checkout", "-q", "--orphan", "other"]);
+        let o = commit(&me, "elsewhere");
+        assert_eq!(ahead(&g, &o, &c2).unwrap(), Ahead::Unknown);
+    }
 
     #[test]
     fn generated_files_are_known_by_name_and_clan_files_never_are() {
