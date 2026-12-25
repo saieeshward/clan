@@ -31,9 +31,9 @@ use tokio::time::timeout;
 use super::daemon::{Ev, Sess, SESSION};
 use super::gstate::{self, read_state, StateObj};
 use super::{
-    decode_ticket, encode_ticket, err, fail, fetch, join_code, join_proof, name_ok, need_name,
-    preflight, pub_hex, token_hex, unzlib, wall, zlib, Home, Res, ALPN, ALPN_JOIN, ALPN_JOIN_V03,
-    ALPN_V03, MAX_FRAME,
+    encode_ticket_ext, err, fail, fetch, invite_ref, join_code, join_proof, name_ok, need_name,
+    preflight, pub_hex, ticket_fields, token_hex, unzlib, wall, zlib, Home, Res, ALPN, ALPN_JOIN,
+    ALPN_JOIN_V03, ALPN_V03, MAX_FRAME,
 };
 
 pub fn runtime() -> Res<tokio::runtime::Runtime> {
@@ -197,7 +197,12 @@ pub async fn recv_msg(r: &mut RecvStream) -> Res<Value> {
 
 // ---------------------------------------------------------------- invite and join
 
-pub async fn cmd_invite(h: &Home, yes: bool) -> Res<()> {
+pub async fn cmd_invite(
+    h: &Home,
+    yes: bool,
+    hours: f64,
+    out: Option<std::path::PathBuf>,
+) -> Res<()> {
     let sess: Sess = load_sess(h)?;
     match h.running() {
         Some(st) if st.get("v") == Some(&json!(2)) => {}
@@ -212,8 +217,41 @@ pub async fn cmd_invite(h: &Home, yes: bool) -> Res<()> {
     super::random(&mut b);
     let esk = SecretKey::from_bytes(&b);
     let ep = bind_alpns(&esk, &[ALPN_JOIN, ALPN_JOIN_V03]).await?;
-    let r = invite(h, &sess, &esk, &ep, yes).await;
+    // The other half of the secret goes on GitHub: the ticket alone lets in
+    // nobody who cannot read the repo.
+    let iid = token_hex(4);
+    let half = token_hex(16);
+    let c = h.git.note(&json!({"clan_invite": half}), &[])?;
+    super::push(&h.git, &[format!("{c}:{}", invite_ref(&iid))], &[]).map_err(|e| {
+        err(format!(
+            "could not put the invite on GitHub ({e}); try: clan sync status"
+        ))
+    })?;
+    let hours = if hours.is_finite() && hours > 0.0 {
+        hours.min(24.0 * 7.0)
+    } else {
+        1.0
+    };
+    let r = invite(
+        h,
+        &sess,
+        &esk,
+        &ep,
+        yes,
+        (&iid, &half),
+        hours,
+        out.as_deref(),
+    )
+    .await;
     ep.close().await;
+    // the invite is used or over: take its half off GitHub
+    let _ = h.git.run_ok(
+        &["push", "-q", "origin", &format!(":{}", invite_ref(&iid))],
+        &[0, 1, 128],
+    );
+    if let Some(o) = &out {
+        let _ = std::fs::remove_file(o);
+    }
     r
 }
 
@@ -253,12 +291,39 @@ async fn within<T, E: std::fmt::Display>(
     }
 }
 
-async fn invite(h: &Home, sess: &Sess, sk: &SecretKey, ep: &Endpoint, yes: bool) -> Res<()> {
-    let secret = token_hex(16);
-    let ends = wall() + 3600.0;
+#[allow(clippy::too_many_arguments)]
+async fn invite(
+    h: &Home,
+    sess: &Sess,
+    sk: &SecretKey,
+    ep: &Endpoint,
+    yes: bool,
+    (iid, half): (&str, &str),
+    hours: f64,
+    out: Option<&std::path::Path>,
+) -> Res<()> {
+    let own = token_hex(16);
+    let secret = format!("{own}{half}");
+    let ends = wall() + hours * 3600.0;
     let ep_ticket = EndpointTicket::new(my_addr(ep)).to_string();
-    let ticket = encode_ticket(&ep_ticket, &secret, &sess.id, Some(gstate::PROTO));
-    println!("Send this ticket to ONE person, privately. It works once, for the next hour, while this stays open:\n");
+    let repo = h.git.config("remote.origin.url");
+    let ticket = encode_ticket_ext(
+        &ep_ticket,
+        &own,
+        &sess.id,
+        Some(gstate::PROTO),
+        &json!({"r": repo, "i": iid}),
+    );
+    if let Some(o) = out {
+        let body = json!({"ticket": ticket, "pid": std::process::id(), "until": ends});
+        std::fs::write(o, serde_json::to_vec(&body)?)?;
+    }
+    let span = if hours == 1.0 {
+        "the next hour".to_string()
+    } else {
+        format!("{hours} hours")
+    };
+    println!("Send this ticket to ONE person, privately. It works once, for {span}, for someone who can read this repo on GitHub, while this stays open:\n");
     println!("  {ticket}\n\nWaiting for them to join ...");
     while wall() < ends {
         let left = Duration::from_secs_f64((ends - wall()).max(0.0));
@@ -378,7 +443,40 @@ pub async fn cmd_join(h: &Home, ticket: &str, name: &str) -> Res<()> {
     if h.load(SESSION).is_some() {
         return fail("this clone is already in a session (clan sync leave)");
     }
-    let (ep_t, k, id, v) = decode_ticket(ticket)?;
+    let fields = ticket_fields(ticket)?;
+    let (ep_t, mut k, id, v) = super::decode_ticket(ticket)?;
+    // the other half of the secret, from GitHub: proves this clone can read the repo
+    if let Some(i) = fields.get("i").and_then(Value::as_str) {
+        if !i.chars().all(|c| c.is_ascii_hexdigit()) {
+            return fail("that ticket is damaged; copy all of it");
+        }
+        let local = format!("{}invite/{i}", super::LOCAL);
+        let (code, _) = git.run_ok(
+            &[
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "origin",
+                &format!("+{}:{local}", invite_ref(i)),
+            ],
+            &[0, 1, 128],
+        )?;
+        let half = (code == 0)
+            .then(|| git.rev(&local))
+            .flatten()
+            .and_then(|r| git.read_note(&r))
+            .and_then(|n| {
+                n.get("clan_invite")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            });
+        let _ = git.run_ok(&["update-ref", "-d", &local], &[0, 1]);
+        let Some(half) = half else {
+            return fail("that invite is not on GitHub: it was used, it ran out, or this clone cannot read the repo. try: ask for a new one (clan start prints it)");
+        };
+        k.push_str(&half);
+    }
     if v != Some(gstate::PROTO) {
         return fail("that ticket is for a clan sync v0.3 session (Python clansync, or clan before protocol v0.5). This clan speaks v0.5 and cannot join it: join with clansync, or ask for an invite to a v0.5 session");
     }
@@ -427,10 +525,20 @@ async fn join(
             .get("nonce")
             .and_then(Value::as_str)
             .ok_or_else(|| err("no nonce"))?;
-        println!(
-            "\nRead this code to the person who invited you:  {}\nWaiting for approval ...",
-            join_code(&inviter, &me, nonce)
-        );
+        // run by clan join: the invite was made to let in whoever can read
+        // the repo and holds the ticket, so nobody approves by hand
+        let up = std::env::var_os("CLAN_UP").is_some();
+        if up {
+            println!(
+                "Joining (check code {}) ...",
+                join_code(&inviter, &me, nonce)
+            );
+        } else {
+            println!(
+                "\nRead this code to the person who invited you:  {}\nWaiting for approval ...",
+                join_code(&inviter, &me, nonce)
+            );
+        }
         let m = timeout(Duration::from_secs(600), recv_msg(&mut recv))
             .await
             .map_err(|_| err("TimeoutError"))??;
@@ -490,10 +598,14 @@ async fn join(
     let _ = send_msg(&mut send, &json!({"ok": true})).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let names: Vec<&str> = s.members.iter().map(|x| x.0.as_str()).collect();
-    println!(
-        "You are in, with: {}.\nNext: clan sync run",
-        names.join(", ")
-    );
+    if std::env::var_os("CLAN_UP").is_some() {
+        println!("You are in, with: {}.", names.join(", "));
+    } else {
+        println!(
+            "You are in, with: {}.\nNext: clan sync run",
+            names.join(", ")
+        );
+    }
     Ok(())
 }
 

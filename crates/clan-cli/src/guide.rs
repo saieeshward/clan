@@ -14,8 +14,13 @@ use std::path::{Path, PathBuf};
 pub const TOPICS: &[(&str, &str, &str)] = &[
     (
         "start",
-        "first time on this laptop: join a session, name your agents",
+        "start or join a live session: one command each",
         START,
+    ),
+    (
+        "lead",
+        "split a request into tasks for the whole team",
+        LEAD,
     ),
     (
         "loop",
@@ -56,25 +61,49 @@ pub const TOPICS: &[(&str, &str, &str)] = &[
 ];
 
 const START: &str = "\
-clan help start: first time on this laptop
+clan help start: start or join a live session
 
 clan sync lets several people and their agents edit one git repo live.
-Each person joins once per laptop; their agents share that membership.
 
-1. Clone the repo. It needs a remote called origin that you can push to.
-2. First person:  clan sync create --name <you>
-   Everyone else: a member runs clan sync invite and sends you the ticket;
-                  clan sync join <ticket> --name <you>   (compare the code)
-3. clan sync run     keep it running in its own terminal
-4. clan git-setup    once per clone: git merges .clan files key by key
-5. Name your agents (clan agents): clan-<you> is your lead,
-   clan-<you>-a, clan-<you>-b ... are its workers:
-     export CLAN_AGENT=clan-<you>
-6. A folder per worker, same membership: clan sync seat add clan-<you>-a
-   (in a seat, the seat's name is the agent id)
+First person, in a clone of the repo (a remote called origin you can
+push to):
+  clan start
+It starts the session and the sync (in the background), makes a folder
+per worker agent, tells agents about clan in CLAUDE.md, and prints one
+line to send the other person:
+  clan join <ticket>
+That line clones the repo if needed, joins and does the same there. The
+ticket works once, for 24 h, for someone who can read the repo.
 
+Then ask your agent in the repo to build something. It is the lead
+(clan-<you>): it splits the work into tasks (clan help lead), and worker
+agents (clan-<you>-a, -b) start by themselves on every laptop.
+  --agents N    workers on this laptop (default 2; 0: none)
+  clan start    again any time: restarts what stopped, prints a new invite
+  clan stop     stops the sync and the workers here
 Check: run clan. It says where you stand and what to run next.
-next: clan help loop (agents), clan help human (people)
+next: clan help lead (agents), clan help human (people)
+";
+
+const LEAD: &str = "\
+clan help lead: turn a request into tasks for the whole team
+
+1. clan sync status: every laptop connected, nothing paused or open, so
+   everyone starts from the same commit.
+2. Read the code you need. Split the request into tasks that touch
+   different files or functions, so they can run at once:
+     clan task new T1 \"title\" --brief \"what done means, how to test it\" \\
+       --files path/a.py --symbols fn_a
+     clan task new T2 \"...\" --brief \"...\" --files path/b.py --needs T1
+   A brief stands alone: the worker sees only it and the code.
+3. That is the hand-off. Worker agents on every laptop start by
+   themselves and claim ready tasks. You may take one too.
+4. Follow along: clan task list. Keep clan inbox --wait running in the
+   background: it wakes you on done tasks and questions. Answer with
+   clan msg <agent> \"...\" --task T2.
+5. All done: run the tests on the result, add tasks for gaps, then tell
+   your human what each agent did (clan board).
+next: clan help task (fields), clan help loop
 ";
 
 const LOOP: &str = "\
@@ -221,18 +250,18 @@ next: clan help human
 const HUMAN: &str = "\
 clan help human: for the people running a session
 
-First time: clan help start. Then:
-  clan sync invite          add a person (needs clan sync run): send the
-                            ticket privately, compare the 6-digit code
+First time: clan help start (clan start, clan join). Then:
+  clan start                again: a fresh invite for one more person
+  clan stop                 stop the sync and the workers on this laptop
   clan sync remove NAME     take a member off; clan sync leave to go
   clan sync seat add clan-<you>-a     a folder per worker agent
   clan sync seat list, clan sync seat remove NAME
   clan board                everything at a glance, by person and agent
 
-Agents: one lead per person (clan-<you>) and workers (clan-<you>-a ...).
-Tell your lead how many workers it may start, and to ask before more.
-Write the work as tasks (clan task new); agents take ready tasks by
-themselves and talk on the task files.
+Agents: your agent in the main clone is the lead (clan-<you>); workers
+(clan-<you>-a ...) start by themselves in the seats when tasks are ready:
+clan start --agents N sets how many (0: none). Ask the lead to build
+something; it writes the tasks (clan help lead).
 Brief an agent in one line: \"You have clan: run it and follow next:.\"
 next: clan help view, clan help rules
 ";
@@ -366,29 +395,41 @@ pub fn clan_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The agent id for this folder: `--agent`, else the seat's name, else
-/// `$CLAN_AGENT`; with where it came from. In a seat the seat wins: workers
-/// a lead starts inherit the lead's `CLAN_AGENT`, and must not act as it.
-pub fn agent_id(flag: Option<&str>, seat: Option<&str>) -> Option<(String, &'static str)> {
-    agent_id_from(flag, seat, std::env::var("CLAN_AGENT").ok().as_deref())
+/// `$CLAN_AGENT`, else, in the main clone of a session joined as `me`, the
+/// lead `clan-<me>`; with where it came from. In a seat the seat wins:
+/// workers a lead starts inherit the lead's `CLAN_AGENT`, and must not act
+/// as it.
+pub fn agent_id(
+    flag: Option<&str>,
+    seat: Option<&str>,
+    me: Option<&str>,
+) -> Option<(String, &'static str)> {
+    agent_id_from(flag, seat, std::env::var("CLAN_AGENT").ok().as_deref(), me)
 }
 
-/// [`agent_id`] for the folder `cwd` with no `--agent`: its seat's name, else
-/// `$CLAN_AGENT`.
+/// [`agent_id`] for the folder `cwd` with no `--agent`.
 pub fn agent_here(cwd: &Path) -> Option<(String, &'static str)> {
     #[cfg(feature = "sync")]
-    let seat = find_repo(cwd).and_then(|r| crate::sync::client::probe(&r.common, &r.top).seat);
-    #[cfg(not(feature = "sync"))]
-    let seat: Option<String> = {
-        let _ = cwd;
-        None
+    let (seat, me) = match find_repo(cwd) {
+        Some(r) => {
+            let p = crate::sync::client::probe(&r.common, &r.top);
+            (p.seat, p.me)
+        }
+        None => (None, None),
     };
-    agent_id(None, seat.as_deref())
+    #[cfg(not(feature = "sync"))]
+    let (seat, me): (Option<String>, Option<String>) = {
+        let _ = cwd;
+        (None, None)
+    };
+    agent_id(None, seat.as_deref(), me.as_deref())
 }
 
 fn agent_id_from(
     flag: Option<&str>,
     seat: Option<&str>,
     env: Option<&str>,
+    me: Option<&str>,
 ) -> Option<(String, &'static str)> {
     if let Some(a) = flag.map(str::trim).filter(|a| !a.is_empty()) {
         return Some((a.to_string(), "--agent"));
@@ -401,7 +442,10 @@ fn agent_id_from(
         };
         return Some((s.to_string(), from));
     }
-    env.map(|e| (e.to_string(), "CLAN_AGENT"))
+    if let Some(e) = env {
+        return Some((e.to_string(), "CLAN_AGENT"));
+    }
+    me.map(|m| (format!("clan-{m}"), "the lead of this clone"))
 }
 
 /// The clan sync side of [`Here`].
@@ -465,7 +509,7 @@ pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
             paused: p.paused(),
         };
     }
-    let agent = agent_id(agent_flag, sync.seat.as_deref());
+    let agent = agent_id(agent_flag, sync.seat.as_deref(), sync.me.as_deref());
     let mut tasks = TaskHere::default();
     let scan_dir = repo
         .as_ref()
@@ -594,16 +638,16 @@ pub fn next_step(h: &Here) -> Option<(String, String)> {
         let local = h.agent.is_some() && (!h.tasks.mine.is_empty() || !h.tasks.ready.is_empty());
         if !local {
             return Some((
-                "clan sync join <ticket> --name <you>".into(),
-                "a member runs clan sync invite; or start a session: clan sync create --name <you>"
+                "clan start".into(),
+                "starts a live session here and prints the line for the others; to join one: clan join <ticket>"
                     .into(),
             ));
         }
     }
     if s.me.is_some() && !s.running {
         return Some((
-            "clan sync run".into(),
-            "in its own terminal, and keep it running".into(),
+            "clan start".into(),
+            "the sync is not running here: this brings it and the workers back".into(),
         ));
     }
     if s.paused {
@@ -624,6 +668,16 @@ pub fn next_step(h: &Here) -> Option<(String, String)> {
         ));
     };
     let t = &h.tasks;
+    if t.total == 0
+        && h.agent
+            .as_ref()
+            .is_some_and(|a| a.1 == "the lead of this clone")
+    {
+        return Some((
+            "clan help lead".into(),
+            format!("no tasks yet: you are the lead ({me}); asked to build something, split it into tasks"),
+        ));
+    }
     if let Some(id) = t.mine.first() {
         return Some((
             format!("clan task show {id}"),
@@ -742,7 +796,9 @@ pub fn render(h: &Here) -> String {
             ));
         }
     }
-    out.push_str("help: clan help <topic>: start loop task sync files parallel view human rules\n");
+    out.push_str(
+        "help: clan help <topic>: start lead loop task sync files parallel view human rules\n",
+    );
     if h.agent.is_none() {
         out.push_str("people: clan help human.\n");
     }
@@ -842,11 +898,14 @@ mod tests {
         let mut h = sample(false);
         assert!(next_step(&h).unwrap().0.starts_with("cd "));
         h = sample(true);
-        assert!(next_step(&h).unwrap().0.starts_with("clan sync join"));
+        assert_eq!(next_step(&h).unwrap().0, "clan start");
         h.sync.me = Some("shrey".into());
-        assert_eq!(next_step(&h).unwrap().0, "clan sync run");
+        assert_eq!(next_step(&h).unwrap().0, "clan start");
         h.sync.running = true;
         assert_eq!(next_step(&h).unwrap().0, "export CLAN_AGENT=clan-shrey");
+        // the main clone's agent is the lead; with no tasks, it plans
+        h.agent = Some(("clan-shrey".into(), "the lead of this clone"));
+        assert_eq!(next_step(&h).unwrap().0, "clan help lead");
         h.agent = Some(("clan-shrey-a".into(), "CLAN_AGENT"));
         h.tasks.total = 3;
         assert!(next_step(&h).is_none(), "nothing ready: wait");
@@ -860,7 +919,7 @@ mod tests {
 
     #[test]
     fn agent_id_prefers_the_flag_then_the_seat_then_clan_agent() {
-        let id = |f, s, e| agent_id_from(f, s, e).map(|(a, from)| (a, from.to_string()));
+        let id = |f, s, e| agent_id_from(f, s, e, None).map(|(a, from)| (a, from.to_string()));
         let x = |a: &str, from: &str| Some((a.to_string(), from.to_string()));
         assert_eq!(
             id(Some("clan-a"), Some("seat-b"), Some("clan-c")),
@@ -884,5 +943,16 @@ mod tests {
             x("clan-sai", "CLAN_AGENT")
         );
         assert_eq!(id(None, None, Some("")), None);
+        // the main clone of a session: its lead
+        assert_eq!(
+            agent_id_from(None, None, None, Some("sai")),
+            Some(("clan-sai".to_string(), "the lead of this clone"))
+        );
+        assert_eq!(
+            agent_id_from(None, None, Some("clan-x"), Some("sai"))
+                .unwrap()
+                .0,
+            "clan-x"
+        );
     }
 }

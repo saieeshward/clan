@@ -139,7 +139,8 @@ pub enum TaskCmd {
 /// Who is acting, and how to answer: on every work-loop command.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct Who {
-    /// Your agent id (default: this seat's name, else $CLAN_AGENT).
+    /// Your agent id (default: this seat's name, else $CLAN_AGENT, else
+    /// clan-<you> in a session's main clone).
     #[arg(long)]
     pub agent: Option<String>,
     /// The model you run on, recorded on your steps.
@@ -166,16 +167,20 @@ impl Ctx {
         let repo = guide::find_repo(&cwd);
         let root = repo.as_ref().map(|r| r.top.clone()).unwrap_or(cwd);
         #[cfg(feature = "sync")]
-        let (seat, live) = match &repo {
-            Some(r) => (
-                crate::sync::client::probe(&r.common, &r.top).seat,
-                crate::sync::client::connect(&r.common, &r.top)?,
-            ),
-            None => (None, None),
+        let (seat, me, live) = match &repo {
+            Some(r) => {
+                let p = crate::sync::client::probe(&r.common, &r.top);
+                (
+                    p.seat,
+                    p.me,
+                    crate::sync::client::connect(&r.common, &r.top)?,
+                )
+            }
+            None => (None, None, None),
         };
         #[cfg(not(feature = "sync"))]
-        let seat: Option<String> = None;
-        let agent = match guide::agent_id(who.agent.as_deref(), seat.as_deref()) {
+        let (seat, me): (Option<String>, Option<String>) = (None, None);
+        let agent = match guide::agent_id(who.agent.as_deref(), seat.as_deref(), me.as_deref()) {
             Some((a, _)) => a,
             None if need_agent => bail!(
                 "who are you? Your agent id is clan-<person> (a lead) or clan-<person>-<letter> \

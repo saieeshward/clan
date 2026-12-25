@@ -2713,7 +2713,8 @@ fn no_args_says_where_you_stand_within_budget() {
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     let text = no_args(&repo, None);
     assert!(text.contains("no clan sync session"), "{text}");
-    assert!(text.contains("next: clan sync join"), "{text}");
+    assert!(text.contains("next: clan start"), "{text}");
+    assert!(text.contains("clan join <ticket>"), "{text}");
     assert!(text.contains("clan help human"), "{text}");
 
     // Two tasks, one ready for clan-sai-a.
@@ -2744,9 +2745,10 @@ fn no_args_says_where_you_stand_within_budget() {
     std::fs::write(home.join("session2.json"), r#"{"v":2,"me":"shrey"}"#).unwrap();
     let text = no_args(&repo, None);
     assert!(text.contains("joined as shrey, not running"), "{text}");
-    assert!(text.contains("next: clan sync run"), "{text}");
+    assert!(text.contains("next: clan start"), "{text}");
 
-    // Running (a live pid, a fresh status), no agent id.
+    // Running (a live pid, a fresh status), no CLAN_AGENT: the main clone's
+    // agent is the lead, clan-shrey.
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -2757,7 +2759,7 @@ fn no_args_says_where_you_stand_within_budget() {
     let text = no_args(&repo, None);
     assert!(text.contains("running (leader sai, 2 members)"), "{text}");
     assert!(
-        text.contains("next: export CLAN_AGENT=clan-shrey"),
+        text.contains("you: clan-shrey (from the lead of this clone)"),
         "{text}"
     );
 
@@ -2787,7 +2789,7 @@ fn every_help_topic_fits_its_budget() {
         .collect();
     assert_eq!(
         topics,
-        ["start", "loop", "task", "sync", "files", "parallel", "view", "human", "rules"]
+        ["start", "lead", "loop", "task", "sync", "files", "parallel", "view", "human", "rules"]
     );
     for t in topics {
         let out = clan_in(d.path(), &["help", t], None);
@@ -2909,7 +2911,7 @@ fn task_commands_answer_with_exit_codes() {
     // No session: start or join one.
     let out = run(&["next"], Some("clan-sai-a"));
     assert!(
-        stdout(&out).contains("next: clan sync join"),
+        stdout(&out).contains("next: clan start"),
         "{}",
         stdout(&out)
     );

@@ -23,6 +23,8 @@ use clap::{Parser, Subcommand};
 mod guide;
 #[cfg(feature = "sync")]
 mod sync;
+#[cfg(feature = "sync")]
+mod up;
 mod work;
 
 #[derive(Parser)]
@@ -49,6 +51,43 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Start working live with others in this repo: one command does it all.
+    ///
+    /// Starts the session (if there is none), runs the sync in the
+    /// background, sets up git, makes a folder per worker agent, tells
+    /// agents about clan in CLAUDE.md, and prints the line to send to the
+    /// other person. Run it again any time: it starts only what is missing,
+    /// and prints a fresh invite.
+    #[cfg(feature = "sync")]
+    Start {
+        /// Your member name (default: your login name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Worker agents on this laptop (default 2; 0: none). Kept for next time.
+        #[arg(long, value_name = "N")]
+        agents: Option<u32>,
+    },
+    /// Join a live session with the line clan start printed.
+    ///
+    /// Clones the repo if you are not in a clone of it, joins, and starts
+    /// the sync and the worker folders on this laptop.
+    #[cfg(feature = "sync")]
+    Join {
+        /// The ticket from clan start.
+        ticket: String,
+        /// Your member name (default: your login name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Worker agents on this laptop (default 2; 0: none). Kept for next time.
+        #[arg(long, value_name = "N")]
+        agents: Option<u32>,
+        /// Where to clone the repo (default: ./<repo name>).
+        #[arg(long, value_name = "DIR")]
+        into: Option<PathBuf>,
+    },
+    /// Stop the sync, the invite and the worker agents on this laptop.
+    #[cfg(feature = "sync")]
+    Stop,
     /// The one thing to do now. Exit 1: nothing; wait for news.
     ///
     /// Reads this folder's state (session, agent id, tasks, unread messages)
@@ -722,6 +761,12 @@ fn command_name(c: &Commands) -> &'static str {
         Commands::Msg { .. } => "msg",
         #[cfg(feature = "sync")]
         Commands::Sync { .. } => "sync",
+        #[cfg(feature = "sync")]
+        Commands::Start { .. } => "start",
+        #[cfg(feature = "sync")]
+        Commands::Join { .. } => "join",
+        #[cfg(feature = "sync")]
+        Commands::Stop => "stop",
         Commands::Create { .. } => "create",
         Commands::Fork { .. } => "fork",
         Commands::Merge { .. } => "merge",
@@ -753,6 +798,17 @@ fn command_name(c: &Commands) -> &'static str {
 fn run(command: Commands, hints: &Hints) -> Result<i32> {
     match command {
         Commands::Next { who } => return work::next(who),
+        #[cfg(feature = "sync")]
+        Commands::Start { name, agents } => return up::start(name, agents),
+        #[cfg(feature = "sync")]
+        Commands::Join {
+            ticket,
+            name,
+            agents,
+            into,
+        } => return up::join(&ticket, name, agents, into),
+        #[cfg(feature = "sync")]
+        Commands::Stop => return up::stop(),
         Commands::Task { cmd } => return work::task(cmd, hints),
         Commands::Msg {
             to,
@@ -769,6 +825,8 @@ fn run(command: Commands, hints: &Hints) -> Result<i32> {
 fn run_file(command: Commands, hints: &Hints) -> Result<()> {
     match command {
         Commands::Next { .. } | Commands::Task { .. } | Commands::Msg { .. } => unreachable!(),
+        #[cfg(feature = "sync")]
+        Commands::Start { .. } | Commands::Join { .. } | Commands::Stop => unreachable!(),
         Commands::Create {
             title,
             brief,

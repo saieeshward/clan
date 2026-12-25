@@ -250,11 +250,25 @@ pub fn unzlib(b: &[u8], limit: usize) -> Res<Vec<u8>> {
 // ---------------------------------------------------------------- tickets
 
 /// An invite ticket: urlsafe base64 (padded) of zlib of `{"ep", "k", "id"}`.
+#[cfg(test)]
 pub fn encode_ticket(ep: &str, k: &str, id: &str, v: Option<i64>) -> String {
+    encode_ticket_ext(ep, k, id, v, &json!({}))
+}
+
+/// [`encode_ticket`] with more fields: `r`, the repo's address (so a joiner
+/// without a clone can make one), and `i`, the invite whose other half of the
+/// secret is on GitHub at `refs/clan/invite/<i>` (only someone who can read
+/// the repo can use the ticket).
+pub fn encode_ticket_ext(ep: &str, k: &str, id: &str, v: Option<i64>, more: &Value) -> String {
     use base64::Engine;
     let mut t = json!({"ep": ep, "k": k, "id": id});
     if let Some(v) = v {
         t["v"] = json!(v);
+    }
+    if let Some(m) = more.as_object() {
+        for (key, val) in m {
+            t[key] = val.clone();
+        }
     }
     let t = serde_json::to_string(&t).unwrap_or_default();
     base64::engine::general_purpose::URL_SAFE.encode(zlib(t.as_bytes(), 9))
@@ -262,17 +276,8 @@ pub fn encode_ticket(ep: &str, k: &str, id: &str, v: Option<i64>) -> String {
 
 /// (endpoint ticket, secret, session id, protocol: None for v0.3).
 pub fn decode_ticket(t: &str) -> Res<(String, String, String, Option<i64>)> {
-    use base64::Engine;
     let damaged = || err("that ticket is damaged; copy all of it");
-    let t = t.trim();
-    let raw = base64::engine::general_purpose::URL_SAFE
-        .decode(t)
-        .or_else(|_| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(t.trim_end_matches('='))
-        })
-        .map_err(|_| damaged())?;
-    let v: Value = serde_json::from_slice(&unzlib(&raw, 1 << 20).map_err(|_| damaged())?)
-        .map_err(|_| damaged())?;
+    let v = ticket_fields(t)?;
     let f = |k: &str| {
         v.get(k)
             .and_then(Value::as_str)
@@ -285,6 +290,25 @@ pub fn decode_ticket(t: &str) -> Res<(String, String, String, Option<i64>)> {
         f("id")?,
         v.get("v").and_then(Value::as_i64),
     ))
+}
+
+/// Every field of a ticket.
+pub fn ticket_fields(t: &str) -> Res<Value> {
+    use base64::Engine;
+    let damaged = || err("that ticket is damaged; copy all of it");
+    let t = t.trim();
+    let raw = base64::engine::general_purpose::URL_SAFE
+        .decode(t)
+        .or_else(|_| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(t.trim_end_matches('='))
+        })
+        .map_err(|_| damaged())?;
+    serde_json::from_slice(&unzlib(&raw, 1 << 20).map_err(|_| damaged())?).map_err(|_| damaged())
+}
+
+/// Where the GitHub half of invite `i`'s secret lives.
+pub fn invite_ref(i: &str) -> String {
+    format!("refs/clan/invite/{i}")
 }
 
 // ---------------------------------------------------------------- home: the state on disk
@@ -368,13 +392,13 @@ impl Home {
 }
 
 #[cfg(unix)]
-fn pid_alive(pid: i64) -> bool {
+pub fn pid_alive(pid: i64) -> bool {
     // SAFETY: kill with signal 0 only checks that the process exists.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
 #[cfg(not(unix))]
-fn pid_alive(_pid: i64) -> bool {
+pub fn pid_alive(_pid: i64) -> bool {
     true
 }
 
@@ -453,7 +477,17 @@ pub enum SyncCmd {
     Invite {
         #[arg(long, hide = true)]
         yes: bool,
+        /// How long the ticket works, in hours.
+        #[arg(long, hide = true, default_value_t = 1.0)]
+        hours: f64,
+        /// Also write {ticket, pid, until} here (clan start runs it in the background).
+        #[arg(long, hide = true)]
+        out: Option<PathBuf>,
     },
+    /// Start worker agents in this clone's seats when tasks are ready for
+    /// them (clan start runs it in the background).
+    #[command(hide = true)]
+    Workers,
     /// Join with a ticket, inside your own clone of the same repo.
     Join {
         /// The ticket a member's clan sync invite printed.
@@ -596,6 +630,7 @@ pub fn main(cmd: SyncCmd) -> ! {
     let what = match &cmd {
         SyncCmd::Create { .. } => "create",
         SyncCmd::Invite { .. } => "invite",
+        SyncCmd::Workers => "workers",
         SyncCmd::Join { .. } => "join",
         SyncCmd::Run { .. } => "run",
         SyncCmd::Submit { .. } => "submit",
@@ -642,7 +677,10 @@ fn dispatch(cmd: SyncCmd) -> Res<()> {
     }
     match cmd {
         SyncCmd::Create { name, budget } => cmd_create(&h, &name, budget),
-        SyncCmd::Invite { yes } => net::runtime()?.block_on(net::cmd_invite(&h, yes)),
+        SyncCmd::Invite { yes, hours, out } => {
+            net::runtime()?.block_on(net::cmd_invite(&h, yes, hours, out))
+        }
+        SyncCmd::Workers => crate::up::workers(&h),
         SyncCmd::Join { ticket, name } => {
             net::runtime()?.block_on(net::cmd_join(&h, &ticket, &name))
         }
