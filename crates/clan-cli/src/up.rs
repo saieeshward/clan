@@ -36,8 +36,12 @@ const NOTE: &str = "\
 
 This repo is shared live with other people and their agents through `clan`.
 Run `clan` first: it says where you stand and the one command to run next.
-Asked to build something? You are the lead: read `clan help lead`, split the
-work into tasks, and the worker agents on every laptop take them.
+
+Asked to build something? You are the lead: do not build it alone. Split it
+into tasks (`clan help lead`); worker agents on every laptop take them and
+work in parallel. Build it yourself only if it is a one-line fix.
+
+Your own edits are not sent until you run `clan sync submit -m \"what\" --wait`.
 Never run git commit, push, pull, merge, rebase, stash, reset or checkout
 here: clan sends and receives every change.
 ";
@@ -212,7 +216,14 @@ fn agent_note(top: &Path) -> Result<Vec<String>> {
             continue;
         }
         let cur = std::fs::read_to_string(&p).unwrap_or_default();
-        if cur.contains(NOTE_BEGIN) {
+        let block = format!("{NOTE_BEGIN}\n{NOTE}{NOTE_END}");
+        if let (Some(a), Some(b)) = (cur.find(NOTE_BEGIN), cur.find(NOTE_END)) {
+            // an older note: bring it up to date, keep the rest of the file
+            let b = b + NOTE_END.len();
+            if a < b && cur[a..b] != block {
+                std::fs::write(&p, format!("{}{block}{}", &cur[..a], &cur[b..]))?;
+                changed.push(name.to_string());
+            }
             continue;
         }
         let sep = if cur.is_empty() || cur.ends_with("\n\n") {
@@ -222,7 +233,7 @@ fn agent_note(top: &Path) -> Result<Vec<String>> {
         } else {
             "\n\n"
         };
-        std::fs::write(&p, format!("{cur}{sep}{NOTE_BEGIN}\n{NOTE}{NOTE_END}\n"))?;
+        std::fs::write(&p, format!("{cur}{sep}{block}\n"))?;
         changed.push(name.to_string());
     }
     Ok(changed)
@@ -348,11 +359,11 @@ fn workers_line(seats: &[String]) -> String {
         }
     };
     let (count, verb) = match seats.len() {
-        1 => ("1 worker".to_string(), "starts"),
-        n => (format!("{n} workers"), "start"),
+        1 => ("1 worker".to_string(), "starts by itself"),
+        n => (format!("{n} workers"), "start by themselves"),
     };
     format!(
-        "{count} ({}) {verb} by themselves, with {how}, when tasks are ready",
+        "{count} ({}) {verb}, with {how}, when tasks are ready",
         seats.join(", ")
     )
 }
@@ -787,5 +798,11 @@ mod tests {
         let t = std::fs::read_to_string(d.path().join("CLAUDE.md")).unwrap();
         assert!(t.starts_with("# Project\nrules\n\n<!-- clan:begin -->\n## Live team sync"));
         assert_eq!(t.matches(NOTE_BEGIN).count(), 1);
+        // an older note is replaced in place
+        let old = t.replace("Run `clan` first", "Run clan first");
+        std::fs::write(d.path().join("CLAUDE.md"), format!("{old}more rules\n")).unwrap();
+        assert_eq!(agent_note(d.path()).unwrap(), vec!["CLAUDE.md"]);
+        let t2 = std::fs::read_to_string(d.path().join("CLAUDE.md")).unwrap();
+        assert_eq!(t2, format!("{t}more rules\n"));
     }
 }

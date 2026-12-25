@@ -573,7 +573,12 @@ impl Daemon {
     /// Bring the open changes of one folder, and its files, up to the current view.
     pub fn sync_folder(&mut self, seat: &str, bump: &HashSet<String>) -> Res<()> {
         if self.folders[seat].synced.is_none() {
-            let t = self.main_tree()?;
+            // a seat made a moment ago: its files are its checked-out commit
+            let head = self.fgit(seat).ok().and_then(|g| g.tree("HEAD").ok());
+            let t = match head {
+                Some(t) => t,
+                None => self.main_tree()?,
+            };
             self.f(seat).synced = Some(t);
         }
         let (view, acc) = self.view()?;

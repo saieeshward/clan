@@ -763,6 +763,29 @@ def main():
             return out
         step('v0.3 sessions, tickets and Python clansync are refused cleanly', v03_refusals)
 
+        def stale_clone_join():
+            """A clone made before the latest commits reached GitHub joins: it gets them (they once looked deleted)."""
+            u = Team(('p', 'q'))
+            try:
+                u.cli('p', 'create', '--name', 'p', '--budget', '0')
+                u.write_peers()
+                u.start('p')
+                u.wait('p leads', lambda: (u.status('p') or {}).get('role') == 'L', 60)
+                for i in range(3):
+                    u.submit('p', f'new-{i}.txt', f'new {i}\n', f'new {i}')
+                u.wait('on GitHub', lambda: u.main('new-2.txt') == 'new 2', 60)
+                r = u.join('p', 'q')            # q's clone has only the first commit
+                u.start('q')
+                u.write_peers()
+                u.wait('q has every file', lambda: u.in_sync(['p', 'q']) and u.read('q', 'new-2.txt') == 'new 2\n', 60)
+                st = sh(u.dir('q'), 'git', 'status', '--short')
+                assert st.strip() == '', st
+                assert 'PAUSED' not in u.log('q'), u.log('q')
+                return f'{r}; q got new-0..2.txt; git status clean'
+            finally:
+                u.close()
+        step('a clone older than GitHub joins and gets every file', stale_clone_join)
+
         bad = [n for n in 'abc' if re.search(r'panicked|RUST_BACKTRACE', t.log(n))]
         assert not bad, bad
         print('\nLATENCY')

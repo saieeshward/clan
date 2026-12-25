@@ -371,9 +371,14 @@ impl Daemon {
         let git = h.git.clone();
         let mut folders = IndexMap::new();
         let top = git.top.to_string_lossy().to_string();
+        // First run in this clone: its files are its checked-out commit plus
+        // its edits. Note that commit now, before the branch is moved to the
+        // log: GitHub's main may be ahead of a fresh clone, and its new files
+        // must arrive here, not look deleted.
+        let synced = d.synced.or_else(|| git.tree("HEAD").ok());
         folders.insert(
             String::new(),
-            Folder::new("", &top, d.pending, d.synced, Some(git.clone())),
+            Folder::new("", &top, d.pending, synced, Some(git.clone())),
         );
         for (n, x) in d.seats {
             folders.insert(
