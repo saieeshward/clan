@@ -2162,7 +2162,8 @@ fn inbox_board_ready_and_wait() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
-        "tasks/T10  ready to claim: Parse names\n\
+        "woke after 0 s, on this news for sai:\n\
+         tasks/T10  ready to claim: Parse names\n\
          inbox: 1 new for sai (1 ready, 0 messages, 0 decisions) in 1 thread\n"
     );
 }

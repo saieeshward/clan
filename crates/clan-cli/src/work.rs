@@ -139,7 +139,7 @@ pub enum TaskCmd {
 /// Who is acting, and how to answer: on every work-loop command.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct Who {
-    /// Your agent id (default: $CLAN_AGENT, else this seat's name).
+    /// Your agent id (default: this seat's name, else $CLAN_AGENT).
     #[arg(long)]
     pub agent: Option<String>,
     /// The model you run on, recorded on your steps.
@@ -1739,6 +1739,7 @@ pub fn next(who: Who) -> Result<i32> {
             agent: me.clone(),
             paths: guide::clan_files(&r.top),
             peek: true,
+            overlay: guide::log_overlay(&r.top),
             ..Default::default()
         })
         .items

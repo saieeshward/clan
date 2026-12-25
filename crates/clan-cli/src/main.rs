@@ -28,13 +28,15 @@ mod work;
 #[derive(Parser)]
 #[command(
     name = "clan",
-    about = "CLAN: task files and live repo sync for AI agents and people.",
-    long_about = "CLAN: task files and live repo sync for AI agents and people.\n\n\
-        Run `clan` with no arguments: it says where you stand and the one command \
-        to run next. `clan help <topic>` teaches one subject in under 200 words: \
-        start, loop, task, sync, files, parallel, view, human, rules.",
+    about = "CLAN: task files and live repo sync for AI agents and people.\n\n\
+        Start here: run `clan` with no arguments. It says where you stand and the \
+        one command to run next. `clan help <topic>` teaches one subject: start, \
+        loop, task, sync, files, parallel, view, human, rules.",
     version = env!("CARGO_PKG_VERSION"),
-    after_help = "Start here: clan (no arguments), then clan help <topic>.",
+    after_help = "More, for one .clan file (clan help files): read, info, patch-data, \
+        patch-decision, patch-html, patch-context, patch-state, patch-schema, patch-asset, \
+        patch-requirements, pack, pack-html, export-static, edit.\n\
+        Parallel branches of one file (clan help parallel): fork, merge, merge3.",
 )]
 struct Cli {
     /// Suppress `next:` hints (spec §27); CLAN_NO_HINTS=1 does the same.
@@ -135,6 +137,7 @@ enum Commands {
     ///
     /// Spec §24.1: each agent writes only inside its own `agents/<id>/`
     /// namespace; `clan merge` joins the branches.
+    #[command(hide = true)]
     Fork {
         /// Parent .clan file.
         parent: PathBuf,
@@ -154,6 +157,7 @@ enum Commands {
     ///
     /// Spec §24.3: a per-key fold; conflicts land in merge-report.yaml, not
     /// failures (`clan read report`).
+    #[command(hide = true)]
     Merge {
         /// Branch .clan files (2 or more), folded in argument order.
         #[arg(required = true, num_args = 2..)]
@@ -177,6 +181,7 @@ enum Commands {
     /// Spec §24.5: every member merges key by key; decision logs are unioned;
     /// a value both sides changed keeps OURS and is recorded in
     /// merge-report.yaml. `clan git-setup` makes git use it.
+    #[command(hide = true)]
     Merge3 {
         /// The common ancestor. An empty file means both sides created it.
         base: PathBuf,
@@ -291,13 +296,16 @@ enum Commands {
         strict: bool,
     },
     /// Read a section of a .clan file.
+    #[command(hide = true)]
     Read {
         #[command(subcommand)]
         section: ReadSection,
     },
     /// Show manifest metadata: title, id, lineage.
+    #[command(hide = true)]
     Info { file: PathBuf },
     /// Pack a new .clan from a parent file and an agent's JSON output.
+    #[command(hide = true)]
     Pack {
         /// Parent .clan file.
         parent: PathBuf,
@@ -318,6 +326,7 @@ enum Commands {
         model: Option<String>,
     },
     /// Edit a .clan file's data and view in $EDITOR (for people).
+    #[command(hide = true)]
     Edit {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -327,6 +336,7 @@ enum Commands {
     /// The fragment lands in the element matched by --selector (or at the end
     /// of <body>); YAML frontmatter with `mode: patch-html` may carry the
     /// selector, action and decision instead of flags.
+    #[command(hide = true)]
     PatchHtml {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -370,6 +380,7 @@ enum Commands {
     ///
     /// Patches `shared/data.yaml` with RFC 7396: keys you omit are kept;
     /// arrays are replaced unless --append. Needs --agent and --action.
+    #[command(hide = true)]
     PatchData {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -412,6 +423,7 @@ enum Commands {
         no_decision: bool,
     },
     /// Replace the output schema (agent/output-schema.json) in place.
+    #[command(hide = true)]
     PatchSchema {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -419,6 +431,7 @@ enum Commands {
         schema_file: String,
     },
     /// Record a decision in place: who did what, and why.
+    #[command(hide = true)]
     PatchDecision {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -440,6 +453,7 @@ enum Commands {
         pinned: bool,
     },
     /// Patch the private agent state (agent/state.yaml) in place.
+    #[command(hide = true)]
     PatchState {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -451,6 +465,7 @@ enum Commands {
         set: Vec<String>,
     },
     /// Overwrite or append to the agent context (agent/context.md).
+    #[command(hide = true)]
     PatchContext {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -461,6 +476,7 @@ enum Commands {
         append: bool,
     },
     /// Add or replace an asset (an image, say) of the human view.
+    #[command(hide = true)]
     PatchAsset {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -492,6 +508,7 @@ enum Commands {
     ///
     /// Writes agent/requirements.yaml (spec §22 layer 5): surfaced in agent
     /// context, and warned (not failed) on by receiving orchestrators.
+    #[command(hide = true)]
     PatchRequirements {
         /// The .clan file to edit in-place.
         file: PathBuf,
@@ -500,6 +517,7 @@ enum Commands {
     },
 
     /// Export a .clan as one JSON blob, for agents without the SDK.
+    #[command(hide = true)]
     ExportStatic {
         file: PathBuf,
         /// Output JSON file (defaults to stdout).
@@ -510,6 +528,7 @@ enum Commands {
     ///
     /// The HTML file may start with a YAML frontmatter block (between ---
     /// markers) with `structured:` data and a `decision:` entry.
+    #[command(hide = true)]
     PackHtml {
         /// Parent .clan file.
         parent: PathBuf,
@@ -627,7 +646,27 @@ fn maybe_show_welcome_banner() {
     );
 }
 
+/// `clan ... | head`: the reader went away. End quietly the way a program
+/// killed by SIGPIPE does (exit 141), not with a panic message. SIGPIPE
+/// itself stays ignored: the sync daemon writes to sockets that may close.
+fn quiet_broken_pipe() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        if msg.starts_with("failed printing to std") && msg.contains("Broken pipe") {
+            std::process::exit(141);
+        }
+        default(info);
+    }));
+}
+
 fn main() {
+    quiet_broken_pipe();
     maybe_show_welcome_banner();
     let args: Vec<String> = std::env::args().collect();
     // `clan help [topic]`: topics first; `clan help <command>` stays clap's.
@@ -801,6 +840,8 @@ fn run_file(command: Commands, hints: &Hints) -> Result<()> {
                 lease > 0,
                 "--lease must be at least 1 second. try: --lease 600"
             );
+            let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+            let overlay = guide::log_overlay(paths.first().unwrap_or(&cwd));
             let opts = InboxOptions {
                 agent,
                 paths,
@@ -808,6 +849,7 @@ fn run_file(command: Commands, hints: &Hints) -> Result<()> {
                 all,
                 peek,
                 lease: Some(std::time::Duration::from_secs(lease)),
+                overlay,
             };
             if board {
                 cmd_inbox_board(opts, hints)
@@ -1429,6 +1471,7 @@ fn cmd_inbox(
         !opts.agent.trim().is_empty(),
         "give your agent id. try: clan inbox <agent-id> [PATH...]"
     );
+    let started = std::time::Instant::now();
     let report = match wait {
         Some((interval, timeout)) => {
             anyhow::ensure!(
@@ -1446,6 +1489,15 @@ fn cmd_inbox(
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
+    // Why a wait returned, first: an agent woken in the background reads this.
+    // (a time-out already says so in its summary line)
+    let woke = wait.filter(|_| report.timed_out.is_none()).map(|_| {
+        format!(
+            "woke after {} s, on this news for {}:",
+            started.elapsed().as_secs(),
+            report.agent
+        )
+    });
     if json {
         let kind = |k: clan_sdk::ItemKind| format!("{k:?}").to_lowercase();
         let items: Vec<serde_json::Value> = report
@@ -1459,9 +1511,13 @@ fn cmd_inbox(
             .collect();
         println!(
             "{}",
-            serde_json::json!({"agent": report.agent, "items": items, "summary": report.summary()})
+            serde_json::json!({"agent": report.agent, "items": items, "summary": report.summary(),
+                "woke": woke})
         );
     } else {
+        if let Some(w) = &woke {
+            println!("{w}");
+        }
         for line in report.lines() {
             println!("{line}");
         }

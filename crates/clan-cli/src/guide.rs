@@ -96,7 +96,7 @@ Answers end \"landed\" (committed), or start \"NOT\" with a try: line.
 Done only when clan task done says so; never report it otherwise.
 Idle? Keep clan inbox <you> --wait running in the background: it returns
 when work or a message arrives. Never poll.
-Agent id: --agent, else $CLAN_AGENT, else the seat's name.
+Agent id: --agent, else the seat's name, else $CLAN_AGENT.
 Exit: 0 yes/done, 1 no (take another), 2 usage or setup (read try:),
 3 unknown (repeat the same command; it is never done twice).
 next: clan help task, clan help rules
@@ -365,20 +365,30 @@ pub fn clan_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The agent id for this folder: `--agent`, `$CLAN_AGENT`, or the seat's
-/// name; with where it came from.
+/// The agent id for this folder: `--agent`, else the seat's name, else
+/// `$CLAN_AGENT`; with where it came from. In a seat the seat wins: workers
+/// a lead starts inherit the lead's `CLAN_AGENT`, and must not act as it.
 pub fn agent_id(flag: Option<&str>, seat: Option<&str>) -> Option<(String, &'static str)> {
+    agent_id_from(flag, seat, std::env::var("CLAN_AGENT").ok().as_deref())
+}
+
+fn agent_id_from(
+    flag: Option<&str>,
+    seat: Option<&str>,
+    env: Option<&str>,
+) -> Option<(String, &'static str)> {
     if let Some(a) = flag.map(str::trim).filter(|a| !a.is_empty()) {
         return Some((a.to_string(), "--agent"));
     }
-    if let Some(a) = std::env::var("CLAN_AGENT")
-        .ok()
-        .map(|a| a.trim().to_string())
-        .filter(|a| !a.is_empty())
-    {
-        return Some((a, "CLAN_AGENT"));
+    let env = env.map(str::trim).filter(|a| !a.is_empty());
+    if let Some(s) = seat {
+        let from = match env {
+            Some(e) if e != s => "this seat; CLAN_AGENT is ignored in a seat",
+            _ => "this seat",
+        };
+        return Some((s.to_string(), from));
     }
-    seat.map(|s| (s.to_string(), "seat"))
+    env.map(|e| (e.to_string(), "CLAN_AGENT"))
 }
 
 /// The clan sync side of [`Here`].
@@ -507,8 +517,14 @@ pub fn here(cwd: &Path, agent_flag: Option<&str>) -> Here {
 /// makes a task file claim more than the log).
 #[cfg(feature = "sync")]
 pub fn overlay(board: &mut clan_sdk::inbox::Board, log: &crate::sync::client::LogTasks) {
+    overlay_tasks(&mut board.tasks, log);
+}
+
+/// [`overlay`] on bare tasks.
+#[cfg(feature = "sync")]
+pub fn overlay_tasks(tasks: &mut [clan_sdk::inbox::Task], log: &crate::sync::client::LogTasks) {
     use std::time::Duration;
-    for t in &mut board.tasks {
+    for t in tasks {
         let Some(l) = log.get(&t.id) else { continue };
         let (status, owner) = l.mirror();
         t.status = status.into();
@@ -517,6 +533,29 @@ pub fn overlay(board: &mut clan_sdk::inbox::Board, log: &crate::sync::client::Lo
             t.lease = Duration::from_secs(l.lease as u64);
         }
         t.idle = Some(Duration::from_secs(l.quiet_now().max(0) as u64));
+    }
+}
+
+/// In a running clan sync session around `at`: an inbox overlay that takes
+/// each task's status, owner and quiet time from the log, read afresh on
+/// every scan. None outside a session.
+pub fn log_overlay(at: &Path) -> Option<clan_sdk::inbox::Overlay> {
+    #[cfg(feature = "sync")]
+    {
+        let r = find_repo(at)?;
+        crate::sync::client::probe(&r.common, &r.top).log_tasks()?;
+        Some(clan_sdk::inbox::Overlay(std::sync::Arc::new(
+            move |tasks| {
+                if let Some(log) = crate::sync::client::probe(&r.common, &r.top).log_tasks() {
+                    overlay_tasks(tasks, &log);
+                }
+            },
+        )))
+    }
+    #[cfg(not(feature = "sync"))]
+    {
+        let _ = at;
+        None
     }
 }
 
@@ -807,17 +846,30 @@ mod tests {
     }
 
     #[test]
-    fn agent_id_prefers_the_flag_then_the_seat() {
+    fn agent_id_prefers_the_flag_then_the_seat_then_clan_agent() {
+        let id = |f, s, e| agent_id_from(f, s, e).map(|(a, from)| (a, from.to_string()));
+        let x = |a: &str, from: &str| Some((a.to_string(), from.to_string()));
         assert_eq!(
-            agent_id(Some("clan-a"), Some("seat-b")).unwrap(),
-            ("clan-a".to_string(), "--agent")
+            id(Some("clan-a"), Some("seat-b"), Some("clan-c")),
+            x("clan-a", "--agent")
         );
-        if std::env::var_os("CLAN_AGENT").is_none() {
-            assert_eq!(
-                agent_id(None, Some("clan-sai-b")).unwrap(),
-                ("clan-sai-b".to_string(), "seat")
-            );
-            assert!(agent_id(None, None).is_none());
-        }
+        // a worker started by its lead inherits CLAN_AGENT: the seat wins
+        assert_eq!(
+            id(None, Some("clan-sai-b"), Some("clan-sai")),
+            x("clan-sai-b", "this seat; CLAN_AGENT is ignored in a seat")
+        );
+        assert_eq!(
+            id(None, Some("clan-sai-b"), Some("clan-sai-b")),
+            x("clan-sai-b", "this seat")
+        );
+        assert_eq!(
+            id(None, Some("clan-sai-b"), None),
+            x("clan-sai-b", "this seat")
+        );
+        assert_eq!(
+            id(None, None, Some(" clan-sai ")),
+            x("clan-sai", "CLAN_AGENT")
+        );
+        assert_eq!(id(None, None, Some("")), None);
     }
 }

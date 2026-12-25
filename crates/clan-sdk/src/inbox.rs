@@ -207,6 +207,23 @@ pub struct InboxOptions {
     /// How long a claimed task may go unchanged before it is stale, unless
     /// the task has a `lease` key; `None` means [`DEFAULT_LEASE`].
     pub lease: Option<std::time::Duration>,
+    /// Corrects each task's status, owner and idle time before board items
+    /// are made (a clan sync session: the log, not the files, decides who
+    /// holds a task). Called on every scan, so it can read fresh state.
+    pub overlay: Option<Overlay>,
+}
+
+/// Adjusts scanned tasks in place: see [`InboxOptions::overlay`].
+pub type OverlayFn = dyn Fn(&mut [Task]) + Send + Sync;
+
+/// See [`InboxOptions::overlay`].
+#[derive(Clone)]
+pub struct Overlay(pub std::sync::Arc<OverlayFn>);
+
+impl std::fmt::Debug for Overlay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Overlay")
+    }
 }
 
 impl InboxOptions {
@@ -333,7 +350,13 @@ struct Run {
 /// `quiet_unreadable`, those are not warned about (a file being written
 /// right now; [`wait`] reads it again next round).
 fn run(opts: &InboxOptions, quiet_unreadable: bool) -> Run {
-    let scan = scan(&opts.agent, &scan_paths(opts), opts.lease());
+    let scan = scan_at(
+        &opts.agent,
+        &scan_paths(opts),
+        opts.lease(),
+        SystemTime::now(),
+        opts.overlay.as_ref(),
+    );
     let next_lapse = scan.next_lapse;
     let unreadable = scan.unreadable.len();
     let mut warnings = scan.warnings;
@@ -1092,11 +1115,17 @@ fn natural_key(id: &str) -> Vec<(String, u64)> {
 /// Read every `.clan` file under `paths` and collect what concerns `agent`,
 /// seen or not. A claimed task without a `lease` key is stale after `lease`.
 pub fn scan(agent: &str, paths: &[PathBuf], lease: std::time::Duration) -> Scan {
-    scan_at(agent, paths, lease, SystemTime::now())
+    scan_at(agent, paths, lease, SystemTime::now(), None)
 }
 
 /// [`scan`], measuring how long task files went unchanged up to `now`.
-fn scan_at(agent: &str, paths: &[PathBuf], lease: std::time::Duration, now: SystemTime) -> Scan {
+fn scan_at(
+    agent: &str,
+    paths: &[PathBuf],
+    lease: std::time::Duration,
+    now: SystemTime,
+    overlay: Option<&Overlay>,
+) -> Scan {
     let mut warnings = Vec::new();
     let root = scan_root(paths);
 
@@ -1133,10 +1162,13 @@ fn scan_at(agent: &str, paths: &[PathBuf], lease: std::time::Duration, now: Syst
     for (thread, files) in &threads {
         collect_thread(agent, thread, files, &mut out);
     }
-    let tasks: Vec<Task> = threads
+    let mut tasks: Vec<Task> = threads
         .iter()
         .filter_map(|(thread, files)| Task::read(thread, files, lease, now))
         .collect();
+    if let Some(o) = overlay {
+        (o.0)(&mut tasks);
+    }
     board_items(agent, &tasks, &mut out);
     let next_lapse = tasks.iter().filter_map(Task::until_stale).min();
     Scan {
@@ -1696,6 +1728,7 @@ mod tests {
                 all,
                 peek,
                 lease: None,
+                overlay: None,
             })
         }
     }
@@ -1992,6 +2025,7 @@ mod tests {
             all: false,
             peek: true,
             lease: None,
+            overlay: None,
         });
         assert!(sub.items.iter().all(|i| i.thread == "tasks/T03"));
         let ids = |r: &InboxReport| {
@@ -2067,6 +2101,45 @@ mod tests {
     );
 
     /// `repo/tasks/<id>.clan` titled `title` with shared `data` and `decisions`.
+    #[test]
+    fn an_overlay_decides_status_over_the_files() {
+        // a clan sync session: the log says T01 is held and T02 done, while
+        // the files here still say open
+        let t = Tmp::new("overlay");
+        task_file(&t, "T01", "A", "status: open\n", &[CREATED]);
+        task_file(&t, "T02", "B", "status: open\n", &[CREATED]);
+        task_file(&t, "T03", "C", "status: open\nneeds: T02\n", &[CREATED]);
+        let opts = InboxOptions {
+            agent: "shrey".into(),
+            paths: vec![t.0.join("repo")],
+            state: Some(t.state()),
+            peek: true,
+            ..InboxOptions::default()
+        };
+        let ready = |r: &InboxReport| {
+            r.items
+                .iter()
+                .filter(|i| i.kind == ItemKind::Ready)
+                .map(|i| i.key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ready(&inbox(&opts)), vec!["T01", "T02"]);
+        let log = InboxOptions {
+            overlay: Some(Overlay(std::sync::Arc::new(|tasks: &mut [Task]| {
+                for t in tasks {
+                    match t.id.as_str() {
+                        "T01" => (t.status, t.owner) = ("claimed".into(), Some("sai".into())),
+                        "T02" => (t.status, t.owner) = ("done".into(), Some("sai".into())),
+                        _ => {}
+                    }
+                    t.idle = Some(std::time::Duration::ZERO);
+                }
+            }))),
+            ..opts
+        };
+        assert_eq!(ready(&inbox(&log)), vec!["T03"]);
+    }
+
     fn task_file(t: &Tmp, id: &str, title: &str, data: &str, decisions: &[D]) -> PathBuf {
         let m = format!(
             "clan_version: 1\nclan_version_minor: 2\ntitle: {title}\n\
