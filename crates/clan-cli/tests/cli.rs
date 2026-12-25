@@ -2927,3 +2927,34 @@ fn task_commands_answer_with_exit_codes() {
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     assert!(stdout(&out).contains("--wait"));
 }
+
+#[test]
+fn inbox_defaults_to_clan_agent_and_takes_a_path_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let st = state.path().join("seen.json");
+    let run = |args: &[&str], agent: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_clan"));
+        c.args(args)
+            .current_dir(dir.path())
+            .env("CLAN_NO_BANNER", "1")
+            .env_remove("CLAN_AGENT");
+        if let Some(a) = agent {
+            c.env("CLAN_AGENT", a);
+        }
+        c.output().unwrap()
+    };
+    let st = st.to_str().unwrap();
+    // no id anywhere: a usage error (2) that says how to give one
+    let out = run(&["inbox", ".", "--state", st], None);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("try: clan inbox clan-"),
+        "{}",
+        stderr(&out)
+    );
+    // `.` is a path, not an agent id; the id comes from CLAN_AGENT
+    let out = run(&["inbox", ".", "--state", st], Some("clan-sai-a"));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("for clan-sai-a"), "{}", stdout(&out));
+}

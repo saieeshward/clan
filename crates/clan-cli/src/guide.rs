@@ -372,6 +372,19 @@ pub fn agent_id(flag: Option<&str>, seat: Option<&str>) -> Option<(String, &'sta
     agent_id_from(flag, seat, std::env::var("CLAN_AGENT").ok().as_deref())
 }
 
+/// [`agent_id`] for the folder `cwd` with no `--agent`: its seat's name, else
+/// `$CLAN_AGENT`.
+pub fn agent_here(cwd: &Path) -> Option<(String, &'static str)> {
+    #[cfg(feature = "sync")]
+    let seat = find_repo(cwd).and_then(|r| crate::sync::client::probe(&r.common, &r.top).seat);
+    #[cfg(not(feature = "sync"))]
+    let seat: Option<String> = {
+        let _ = cwd;
+        None
+    };
+    agent_id(None, seat.as_deref())
+}
+
 fn agent_id_from(
     flag: Option<&str>,
     seat: Option<&str>,

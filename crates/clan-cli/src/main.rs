@@ -212,8 +212,8 @@ enum Commands {
     /// outside the repository. When idle, keep `clan inbox <agent> --wait`
     /// running in the background to be woken by news.
     Inbox {
-        /// Your agent id.
-        agent: String,
+        /// Your agent id (default: this seat's name, else $CLAN_AGENT).
+        agent: Option<String>,
         /// Files or folders to scan, recursively (default: the current folder).
         paths: Vec<PathBuf>,
         /// Show seen items too.
@@ -700,7 +700,7 @@ fn main() {
             if !msg.contains("try: ") {
                 eprintln!("try: clan {what} --help");
             }
-            if what.starts_with("task") || what == "msg" || what == "next" {
+            if what.starts_with("task") || matches!(what, "msg" | "next" | "inbox") {
                 work::USAGE
             } else {
                 1
@@ -841,6 +841,22 @@ fn run_file(command: Commands, hints: &Hints) -> Result<()> {
                 "--lease must be at least 1 second. try: --lease 600"
             );
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+            // `clan inbox tasks/`: a path, not an agent id (ids have no /)
+            let mut paths = paths;
+            let agent = match agent {
+                Some(a) if a.contains('/') || a.ends_with(".clan") || a == "." || a == ".." => {
+                    paths.insert(0, PathBuf::from(a));
+                    None
+                }
+                a => a,
+            };
+            let agent = match agent.or_else(|| guide::agent_here(&cwd).map(|a| a.0)) {
+                Some(a) => a,
+                None => anyhow::bail!(
+                    "who are you? give your agent id. try: clan inbox clan-<person>-a, \
+                     or export CLAN_AGENT"
+                ),
+            };
             let overlay = guide::log_overlay(paths.first().unwrap_or(&cwd));
             let opts = InboxOptions {
                 agent,
